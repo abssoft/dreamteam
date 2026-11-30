@@ -33,6 +33,32 @@ A rule answers these questions in ordinary Markdown; YAML and a particular headi
 
 Write verified constraints, not personal preferences or conclusions from one unexplained failure. A rule cannot replace an accepted product decision. Name a material contradiction for resolution; do not silently change either side.
 
+### ADR
+
+Default to no ADR. An ADR records one decision when all three hold: two workable branches were weighed and the rejected one is named with its reason; the decision binds later changes beyond this task; the code alone will not show why, so a later reader would plausibly rebuild the rejected branch. Candidates are the `### Технологическое решение` lines marked `· ADR` and the forks the developer settles where that section is silent; each passes the same test or stays in `why`.
+
+One file per task, named by the key the assignment's objective carries — a subtask by its own key: `docs/adr/<KEY>.md`, each decision of the task its own `##` section, in the language of the existing `docs/` (Russian when there are none). It reads in one screen:
+
+```markdown
+---
+status: accepted
+date: YYYY-MM-DD
+supersedes: [<KEY>]
+---
+
+# <the decision, one sentence>
+
+<the forces behind it, at most three sentences>
+
+**Отклонено:** <the rejected branch> — <the reason>.
+
+## Последствия
+
+- <a constraint a later change must keep>
+```
+
+The ADR says what the code cannot: the forces, the rejected branch, the constraint — how the code is built stays in the diff. It states the final decision alone, with no history of the work — who asked, which round, what the review changed. Each consequence names concrete values — the field, the boundary, the call that must stay — instead of general words; a section with nothing to say is left out, never filled with «нет». `supersedes` appears only when the task replaces an earlier ADR; that earlier file then takes its one permitted edit — `status: superseded` and `superseded_by: <KEY>`. An accepted ADR binds like an accepted decision: before changing the area it covers, search `docs/adr/` for it; a change that contradicts it supersedes it only on an accepted decision, otherwise it returns `needs_human`.
+
 ## Probe behavior with counterexamples
 
 For each changed behavior, start with the accepted outcome and name an input or state that would distinguish it from a plausible wrong implementation. Select the applicable questions below, then follow their answers into callers and dependencies. Each answered question yields one input to check — by a case where the test rule calls for one, by reading otherwise — and the record of that check, never a case per row.
