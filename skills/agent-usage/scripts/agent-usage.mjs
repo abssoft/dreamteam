@@ -323,6 +323,12 @@ const PRICING_CATALOG = Object.freeze({
             snapshot: /^gemini-4-hydrogen-[\w.-]+$/,
             standard: Object.freeze({ uncached_input: 1_500, cache_read_input: 75, cache_write_input: 1_500, output: 7_500 }),
             fast_multiplier: 1.8
+        },
+        // Antigravity runs an invoke_subagent Model "flash_lite" child on it.
+        {
+            key: "gemini-3.5-flash-lite", provider: "google", ids: Object.freeze(["gemini-3.5-flash-lite"]),
+            snapshot: /^gemini-3\.5-flash-lite-[\w.-]+$/,
+            standard: Object.freeze({ uncached_input: 300, cache_read_input: 30, cache_write_input: 300, output: 2_500 })
         }
     ])
 });
