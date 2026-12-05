@@ -5,7 +5,7 @@ description: Manual-only usage collector for one finished agent launch or the wh
 
 # Agent Usage
 
-The bundled collector reads local Codex rollout logs or Claude Code transcripts. It reports one finished launch, several finished launches as one table when `launches` is passed, or the whole hosting session when both are omitted. Hosting workflows and humans call it; roles never do.
+The bundled collector reads local Codex rollout logs, Claude Code transcripts or Antigravity conversation transcripts. It reports one finished launch, several finished launches as one table when `launches` is passed, or the whole hosting session when both are omitted. Hosting workflows and humans call it; roles never do.
 
 The main report is a request ledger built from runtime usage. Context attribution under `analysis` is a separate inference and never changes exact token totals or `token_cost_usd`.
 
@@ -21,9 +21,9 @@ Resolve `<plugin_root>` from this skill file's installed location.
 
 | Field | Meaning |
 | --- | --- |
-| `runtime` | Required: `"codex"` or `"claude"`. |
-| `sessionId` | Required hosting-session UUID. |
-| `rootAgentRef` | Codex spawned task path/thread id or Claude Task `agentId`. Omit or pass `null` for the session transcript plus all descendants. |
+| `runtime` | Required: `"codex"`, `"claude"` or `"antigravity"`. |
+| `sessionId` | Required hosting-session UUID; in Antigravity the conversation id — the name of the conversation's directory under `~/.gemini/antigravity/brain/`. |
+| `rootAgentRef` | Codex spawned task path/thread id, Claude Task `agentId`, or the Antigravity conversation id of the launched agent. Omit or pass `null` for the session transcript plus all descendants. |
 | `launches` | `[{rootAgentRef, label}, …]` — several finished launches of this session rendered as one table with one «ИТОГО», in array order. Labels and refs must be unique: number a repeated stage («Разработка 2»). Passed instead of `rootAgentRef`. |
 | `hostLabel` | Caller-owned name for the hosting session's own row beside `launches` — «Диспетчер» in a Dispatcher run. Valid only with `launches` and unique against their labels. The row is the host thread itself; whatever the session spawned outside `launches` rows after it under its own name, so the table's «ИТОГО» is exactly what the whole session spent. Fail-closed: no session log, no table. |
 | `label` | Caller-owned display name. Required for one launch; the `launches` default is «Прогон», the whole-session default «Основная сессия». |
@@ -79,6 +79,8 @@ Pricing is fail-closed. If any request lacks a provable model/tier/tariff, or it
 ## Runtime extraction
 
 Codex treats every non-duplicate `token_count` as one request. It uses `last_token_usage` when that value agrees with the cumulative delta, otherwise preserves the cumulative delta and marks the request `usage_mismatch`. Without `last_token_usage`, a valid cumulative delta is accepted. Repeated cumulative notifications add nothing; a counter decrease starts a new segment. The active model comes from `turn_context`, subject to a later reroute.
+
+Antigravity reads `~/.gemini/antigravity/brain/<conversationId>/.system_generated/logs/transcript_full.jsonl` in file order — a server restart starts `step_index` at 0 again in the same file. Every `MODEL` row with a `model` is one request: `input_tokens` is the uncached input, `cache_read_tokens` is added on top, and there is no cache write — Gemini caches implicitly. The model id keeps its effort suffix (`-medium`, `-high`) and prices by the base model. A turn runs from a non-`MODEL` row — the user's input or a system message that wakes the agent — to the last `MODEL` row before the next one. The transcript names no conversations it spawned: whole-session scope is the conversation's own transcript, launches are named by their conversation ids, and `analyze` adds nothing.
 
 Claude deduplicates streaming records by request id, then normalizes `input_tokens`, `cache_read_input_tokens`, and `cache_creation_input_tokens` into the same contract. Cache writes are priced only when the log distinguishes the applicable 5-minute/1-hour buckets; otherwise tokens remain exact and the request is unpriced with `tariff_not_found`.
 

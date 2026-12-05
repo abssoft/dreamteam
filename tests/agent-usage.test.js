@@ -1712,3 +1712,58 @@ test('Codex attribution reads context from last_token_usage and flags non-zero e
   // The failed call is charged exactly, not by proportion of the tool's total.
   assert.deepEqual(analysis.errors, { calls: 1, injected: 970, resent: 0, estimated_cost_usd: 0.0049 });
 });
+
+const agyRow = (step, at, extra) => ({ step_index: step, source: 'MODEL', type: 'GENERIC', status: 'DONE', created_at: at, content: '', ...extra });
+const agyUser = (step, at) => ({ step_index: step, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', created_at: at, content: '<USER_REQUEST>go</USER_REQUEST>' });
+const agyModel = (step, at, model, input, cacheRead, output) =>
+  agyRow(step, at, { type: 'PLANNER_RESPONSE', model, input_tokens: input, cache_read_tokens: cacheRead, output_tokens: output, tool_calls: [] });
+const agyPath = (id) => `${id}/.system_generated/logs/transcript_full.jsonl`;
+
+test('Antigravity whole-session scope prices every planner step, across a server restart that renumbers steps', async () => {
+  const brain = await makeLogs({
+    [agyPath('conv-1')]: [
+      agyUser(0, '2026-12-05T07:00:00Z'),
+      agyModel(1, '2026-12-05T07:00:10Z', 'gemini-4-neon-medium', 1000, 0, 100),
+      agyRow(2, '2026-12-05T07:00:20Z'),
+      agyModel(3, '2026-12-05T07:01:00Z', 'gemini-4-neon-medium', 200, 1000, 50),
+      // server restart: the same file continues from step 0
+      agyUser(0, '2026-12-05T07:30:00Z'),
+      agyModel(1, '2026-12-05T07:30:30Z', 'gemini-4-hydrogen-high', 400, 1200, 40)
+    ]
+  });
+  const result = await runCollector({ runtime: 'antigravity', sessionId: 'conv-1', full: true, antigravityBrainRoot: brain });
+  assert.equal(result.ok, true);
+  assert.equal(result.steps, 3);
+  assert.deepEqual(result.tokens, { input: 3800, uncached_input: 1600, cache_read_input: 2200, cache_write_input: 0, cached_input: 2200, output: 190, total: 3990 });
+  // Two turns: 07:00:00→07:01:00 and 07:30:00→07:30:30; the pause between them is not work.
+  assert.equal(result.wall_seconds, 90);
+  // neon: 1000*3 + 100*15 + 200*3 + 1000*0.15 + 50*15 = 6000 µ$; hydrogen: 400*1.5 + 1200*0.075 + 40*7.5 = 990 µ$.
+  const byModel = Object.fromEntries(result.by_model.map((row) => [row.model, row.token_cost_usd]));
+  assert.deepEqual(byModel, { 'gemini-4-hydrogen-high': 0.00099, 'gemini-4-neon-medium': 0.006 });
+  assert.equal(result.pricing.status, 'priced');
+  assert.equal(result.source, 'antigravity');
+});
+
+test('Antigravity launches are conversation ids; the host row is the session conversation; a missing one fails closed', async () => {
+  const brain = await makeLogs({
+    [agyPath('host')]: [agyUser(0, '2026-12-05T07:00:00Z'), agyModel(1, '2026-12-05T07:00:05Z', 'gemini-4-carbon', 100, 0, 10)],
+    [agyPath('dev')]: [agyUser(0, '2026-12-05T07:01:00Z'), agyModel(1, '2026-12-05T07:02:00Z', 'gemini-4-hydrogen-medium', 1000, 0, 100)]
+  });
+  const result = await runCollector({ runtime: 'antigravity', sessionId: 'host', launches: [{ rootAgentRef: 'dev', label: 'Разработка' }], hostLabel: 'Диспетчер', full: true, antigravityBrainRoot: brain });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.by_launch.map((row) => [row.launch, row.model, row.steps]), [['Разработка', 'gemini-4-hydrogen-medium', 1], ['Диспетчер', 'gemini-4-carbon', 1]]);
+  assert.equal(result.agents, 2);
+  assert.match(result.rendered.total_row, /ИТОГО/);
+  assert.deepEqual(
+    await runCollector({ runtime: 'antigravity', sessionId: 'host', launches: [{ rootAgentRef: 'gone', label: 'Ревью' }], antigravityBrainRoot: brain }),
+    failure('root_not_found', 'Прогон')
+  );
+  assert.deepEqual(
+    await runCollector({ runtime: 'antigravity', sessionId: 'nobody', antigravityBrainRoot: brain }),
+    failure('logs_not_found', 'Основная сессия')
+  );
+  assert.deepEqual(
+    await runCollector({ runtime: 'antigravity', sessionId: 'host', rootAgentRef: '../host', label: 'Ревью', antigravityBrainRoot: brain }),
+    failure('root_not_found', 'Ревью')
+  );
+});

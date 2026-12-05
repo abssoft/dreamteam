@@ -3,10 +3,10 @@
 // only: the hosting workflow (a project Dispatcher or a human) runs it once
 // per launch after the terminal result, and once more at the end of a run
 // over every launch for the single combined table; roles never run it.
-// Input: single CLI arg — JSON {runtime:"codex"|"claude", sessionId,
-//   rootAgentRef?, launches?, label?, analyze?, full?, codexRoot?,
-//   codexArchivedRoot?, claudeProjectsRoot?} (the three optional roots
-//   override the default log locations; used by tests). `label` is the
+// Input: single CLI arg — JSON {runtime:"codex"|"claude"|"antigravity",
+//   sessionId, rootAgentRef?, launches?, label?, analyze?, full?, codexRoot?,
+//   codexArchivedRoot?, claudeProjectsRoot?, antigravityBrainRoot?} (the
+//   optional roots override the default log locations; used by tests). `label` is the
 //   caller-owned display name of the launch (stage, role, or task name) —
 //   this script embeds it verbatim.
 // launches: [{rootAgentRef, label}, …] collects several finished launches
@@ -1932,6 +1932,107 @@ async function collectClaude({ sessionId, launches, label, hostLabel, analyze, f
     emit(label, span, selected.size, models, ledger, "claude", analysis?.result() ?? undefined, full);
 }
 
+// Antigravity: one conversation = one transcript at
+// <brain>/<conversationId>/.system_generated/logs/transcript_full.jsonl, one
+// JSON row per step. A MODEL row carrying `model` is one request: its
+// input_tokens are the uncached input, cache_read_tokens ride on top, and
+// Gemini caches implicitly, so there is no cache write. The model id carries
+// the effort suffix (gemini-4-neon-medium) and prices through the catalog
+// snapshot pattern. A turn runs from a non-MODEL row (the user's input or a
+// system message that wakes the agent) to the last MODEL row before the next
+// one. Rows stay in file order: after a server restart step_index starts at 0
+// again in the same file. The transcript records no link to the conversations it spawned, so
+// whole-session scope is the conversation's own transcript, and a launch is
+// any conversation id the caller names.
+async function collectAntigravity({ sessionId, launches, label, hostLabel, full, antigravityBrainRoot }) {
+    const brain = antigravityBrainRoot ?? join(homedir(), ".gemini", "antigravity", "brain");
+    const transcript = (id) => join(brain, id, ".system_generated", "logs", "transcript_full.jsonl");
+    const exists = async (id) => /^[A-Za-z0-9-]+$/.test(id) && (await pathKind(transcript(id))) === "file";
+    const units = [];
+    if (launches === null) {
+        if (!(await exists(sessionId))) failWith("logs_not_found");
+        units.push({ id: sessionId, label });
+    } else {
+        const sessionPresent = await exists(sessionId);
+        for (const launch of launches) {
+            if (!(await exists(launch.rootAgentRef))) failWith(sessionPresent ? "root_not_found" : "logs_not_found");
+            units.push({ id: launch.rootAgentRef, label: launch.label });
+        }
+        if (hostLabel !== null) {
+            if (!sessionPresent) failWith("logs_not_found");
+            units.push({ id: sessionId, label: hostLabel });
+        }
+    }
+
+    const ledger = usageLedger();
+    const span = wallTracker();
+    const models = new Set();
+    for (const unit of units) {
+        // File order is step order: a server restart starts step_index at 0
+        // again and appends, so only a row repeating its step, time and type
+        // is a duplicate.
+        const rows = new Map();
+        for (const record of await readRecords(transcript(unit.id))) {
+            if (record && typeof record === "object") rows.set(`${record.step_index}\u0000${record.created_at}\u0000${record.source}\u0000${record.type}`, record);
+        }
+        const turnBounds = [];
+        const unitStamps = [];
+        const modelStamps = new Map();
+        let openTurnStart;
+        let turnWorkMax;
+        const closeTurn = () => {
+            if (openTurnStart === undefined) return;
+            turnBounds.push([openTurnStart, Math.max(openTurnStart, turnWorkMax ?? openTurnStart)]);
+            openTurnStart = undefined;
+        };
+        for (const record of rows.values()) {
+            const ms = toMillis(record.created_at);
+            if (ms !== undefined) {
+                span.stamp(ms);
+                unitStamps.push(ms);
+            }
+            if (record.source !== "MODEL") {
+                if (ms !== undefined) {
+                    closeTurn();
+                    openTurnStart = ms;
+                    turnWorkMax = undefined;
+                }
+                continue;
+            }
+            if (ms !== undefined && (turnWorkMax === undefined || ms > turnWorkMax)) turnWorkMax = ms;
+            const { model } = record;
+            if (!isNonEmptyString(model)) continue;
+            const input = record.input_tokens;
+            const cacheRead = record.cache_read_tokens ?? 0;
+            const output = record.output_tokens;
+            if (input === undefined && output === undefined) continue;
+            models.add(model);
+            if (ms !== undefined) {
+                if (!modelStamps.has(model)) modelStamps.set(model, []);
+                modelStamps.get(model).push(ms);
+            }
+            const normalized = normalizeUsage({
+                input_tokens: (input ?? 0) + cacheRead,
+                cached_input_tokens: cacheRead,
+                cache_write_input_tokens: 0,
+                output_tokens: output ?? 0,
+                total_tokens: (input ?? 0) + cacheRead + (output ?? 0)
+            });
+            ledger.addRequest(unit.label, model, "standard", normalized.tokens, {
+                issues: normalized.valid ? [] : ["invalid_token_breakdown"]
+            });
+        }
+        closeTurn();
+        const unitIntervals = turnBounds.length > 0 ? mergeIntervals(turnBounds) : gapSegments(unitStamps);
+        if (turnBounds.length > 0) span.addIntervals(unitIntervals);
+        else span.addFallbackStamps(unitStamps);
+        for (const [model, stamps] of modelStamps) {
+            ledger.addWall(unit.label, model, "standard", intervalsLength(clipToIntervals(gapSegments(stamps), unitIntervals)));
+        }
+    }
+    emit(label, span, units.length, models, ledger, "antigravity", undefined, full);
+}
+
 async function main() {
     let args;
     try {
@@ -1952,7 +2053,7 @@ async function main() {
         && new Set(launches.map((item) => item.rootAgentRef)).size === launches.length
         && new Set(launches.map((item) => item.label.trim())).size === launches.length;
     if (
-        !["codex", "claude"].includes(runtime) ||
+        !["codex", "claude", "antigravity"].includes(runtime) ||
         !isNonEmptyString(sessionId) ||
         (multiScope && !validLaunches) ||
         // The host row exists only beside launches[]; whole-session scope
@@ -1979,6 +2080,8 @@ async function main() {
             : [{ rootAgentRef, label: args.label }];
     if (runtime === "codex") {
         await collectCodex(args);
+    } else if (runtime === "antigravity") {
+        await collectAntigravity(args);
     } else {
         await collectClaude(args);
     }
