@@ -612,6 +612,16 @@ test('Gemini 4 Carbon, Neon and Hydrogen are priced at the official standard rat
   assert.equal(byModel['gemini-4-argon'], 0.00604);
 });
 
+test('Gemini 3.5 Flash-Lite, the Antigravity flash_lite subagent model, is priced at the official standard rate', async () => {
+  const projectsRoot = await makeLogs({
+    'proj/sess-lite.jsonl': [claudeAssistant({ requestId: 'fl', model: 'gemini-3.5-flash-lite', at: '2026-01-01T10:00:00.000Z',
+      usage: { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 200, output_tokens: 100 } })]
+  });
+  const result = await runCollector({ runtime: 'claude', sessionId: 'sess-lite', full: true, claudeProjectsRoot: projectsRoot });
+  // 1000*0.3 + 200*0.03 + 100*2.5 = 556 µ$
+  assert.equal(result.by_model[0].token_cost_usd, 0.000556);
+});
+
 test('Claude whole-session scope sums the transcript plus every subagent file per model', async () => {
   const projectsRoot = await makeLogs({
     'proj/sess-uuid.jsonl': [
