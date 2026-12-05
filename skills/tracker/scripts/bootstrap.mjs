@@ -6,7 +6,7 @@
 // (skills/project-manager/scripts/bootstrap.mjs: run_dir, scripts, profile,
 // policy, tracker check, references, models, spawn_args). Read-only but the
 // run directory: no network, no Git mutation.
-// Input: single CLI arg — JSON {runtime:"codex"|"claude", projectRoot, repo?, key?, model?, modelsCachePath?}
+// Input: single CLI arg — JSON {runtime:"codex"|"claude"|"antigravity", projectRoot, repo?, key?, model?, modelsCachePath?}
 // Output: one JSON line; always exit 0. Setup gaps are data (`setup`); the
 // dispatcher decides to stop.
 
@@ -21,7 +21,7 @@ const KIND = "file";
 const PREFIX_VAR = "DREAMTEAM_TASKS_PREFIX";
 const PREFIX = /^[A-Z][A-Z0-9]*$/;
 const KEY = /^([A-Za-z][A-Za-z0-9]*)-\d+$/;
-const INVOKE = { claude: "/dream-team:tracker", codex: "$tracker" };
+const INVOKE = { claude: "/dream-team:tracker", codex: "$tracker", antigravity: "/dream-team:tracker" };
 const MODES = [{ token: "бэклог", aliases: ["backlog", "список"], summary: "все задачи файлового трекера по стадиям" }];
 const HELP = ["$tracker бэклог — все задачи по стадиям"];
 
@@ -52,7 +52,7 @@ function dreamTeamProbe({ runtime, projectRoot, repo, key, model, modelsCachePat
 }
 
 const USAGE = `bootstrap.mjs — one-call startup probe of the tracker dispatcher (SKILL.md Pipeline). Read-only.
-Arg: single JSON {runtime:"codex"|"claude", projectRoot, repo?, key?, model?, modelsCachePath?}
+Arg: single JSON {runtime:"codex"|"claude"|"antigravity", projectRoot, repo?, key?, model?, modelsCachePath?}
 Output: one JSON line {ok, setup (null, or {code: no_repository | store_not_ignored |
 prefix_missing | prefix_invalid, path, add, explanation} — the dispatcher stops and
 shows it), problems[] (the key against the prefix), store{root (<primary>/.dreamteam/tasks),
@@ -71,7 +71,7 @@ function main() {
   let args;
   try { args = JSON.parse(process.argv[2] ?? ""); } catch { out({ ok: false, code: "bad_args" }); }
   const { runtime, projectRoot, repo, key, model, modelsCachePath } = args ?? {};
-  if (!["codex", "claude"].includes(runtime) || typeof projectRoot !== "string" || projectRoot === "") out({ ok: false, code: "bad_args" });
+  if (!["codex", "claude", "antigravity"].includes(runtime) || typeof projectRoot !== "string" || projectRoot === "") out({ ok: false, code: "bad_args" });
   const repoPath = typeof repo === "string" && repo !== "" ? repo : projectRoot;
   const scriptsDir = dirname(fileURLToPath(import.meta.url));
 
