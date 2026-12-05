@@ -1941,26 +1941,64 @@ async function collectClaude({ sessionId, launches, label, hostLabel, analyze, f
 // snapshot pattern. A turn runs from a non-MODEL row (the user's input or a
 // system message that wakes the agent) to the last MODEL row before the next
 // one. Rows stay in file order: after a server restart step_index starts at 0
-// again in the same file. The transcript records no link to the conversations it spawned, so
-// whole-session scope is the conversation's own transcript, and a launch is
-// any conversation id the caller names.
+// again in the same file. A subagent is a conversation of its own: the
+// parent's <brain>/<id>/.system_generated/subagents/<childId>.json names it
+// with its role and typeName, so every unit carries its descendants and each
+// renders under its role. A launch is the conversation id of the agent the
+// caller launched.
 async function collectAntigravity({ sessionId, launches, label, hostLabel, full, antigravityBrainRoot }) {
     const brain = antigravityBrainRoot ?? join(homedir(), ".gemini", "antigravity", "brain");
     const transcript = (id) => join(brain, id, ".system_generated", "logs", "transcript_full.jsonl");
     const exists = async (id) => /^[A-Za-z0-9-]+$/.test(id) && (await pathKind(transcript(id))) === "file";
-    const units = [];
+    // The conversations a unit spawned, in spawn order, each named by its role.
+    const children = async (id) => {
+        const dir = join(brain, id, ".system_generated", "subagents");
+        let names;
+        try {
+            names = (await readdir(dir)).filter((name) => name.endsWith(".json"));
+        } catch {
+            return [];
+        }
+        const found = [];
+        for (const name of names) {
+            const [record] = await readRecords(join(dir, name), { firstOnly: true });
+            const childId = isNonEmptyString(record?.conversationId) ? record.conversationId : basename(name, ".json");
+            const descriptor = record?.subagentDescriptor ?? {};
+            const childLabel = [descriptor.role, descriptor.typeName].find(isNonEmptyString) ?? `Сабагент ${childId.slice(0, 8)}`;
+            found.push({ id: childId, label: childLabel.trim(), order: Number.isSafeInteger(record?.spawnStepIndex) ? record.spawnStepIndex : Infinity });
+        }
+        return found.sort((a, b) => a.order - b.order);
+    };
+    // One seed per launch, then the host: its subtree skips what a launch
+    // already took, so the host row is its own transcript and the rows after
+    // it are the children no launch claimed.
+    const seeds = [];
     if (launches === null) {
         if (!(await exists(sessionId))) failWith("logs_not_found");
-        units.push({ id: sessionId, label });
+        seeds.push({ id: sessionId, label });
     } else {
         const sessionPresent = await exists(sessionId);
         for (const launch of launches) {
             if (!(await exists(launch.rootAgentRef))) failWith(sessionPresent ? "root_not_found" : "logs_not_found");
-            units.push({ id: launch.rootAgentRef, label: launch.label });
+            seeds.push({ id: launch.rootAgentRef, label: launch.label });
         }
         if (hostLabel !== null) {
             if (!sessionPresent) failWith("logs_not_found");
-            units.push({ id: sessionId, label: hostLabel });
+            seeds.push({ id: sessionId, label: hostLabel });
+        }
+    }
+    const units = [];
+    const selected = new Set();
+    for (const seed of seeds) {
+        const pending = [seed];
+        while (pending.length > 0) {
+            const unit = pending.shift();
+            if (selected.has(unit.id)) continue;
+            selected.add(unit.id);
+            units.push(unit);
+            for (const child of await children(unit.id)) {
+                if (!selected.has(child.id) && (await exists(child.id))) pending.push(child);
+            }
         }
     }
 

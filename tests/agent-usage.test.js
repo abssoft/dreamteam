@@ -1767,3 +1767,24 @@ test('Antigravity launches are conversation ids; the host row is the session con
     failure('root_not_found', 'Ревью')
   );
 });
+
+test('Antigravity subagents come from the parent\'s subagents/<id>.json and row under their role; the host skips a launched subtree', async () => {
+  const child = (id, role, spawnStepIndex) => ({ conversationId: id, subagentDescriptor: { typeName: 'research', role }, state: 'SUBAGENT_STATE_ALIVE', spawnStepIndex });
+  const brain = await makeLogs({
+    [agyPath('host')]: [agyUser(0, '2026-12-05T07:00:00Z'), agyModel(1, '2026-12-05T07:00:05Z', 'gemini-4-neon-high', 100, 0, 10)],
+    'host/.system_generated/subagents/dev.json': [child('dev', 'Developer', 3)],
+    'host/.system_generated/subagents/scout.json': [child('scout', '', 1)],
+    [agyPath('dev')]: [agyRow(0, '2026-12-05T07:01:00Z', { source: 'SYSTEM', type: 'SYSTEM_MESSAGE' }), agyModel(1, '2026-12-05T07:01:30Z', 'gemini-4-hydrogen-medium', 1000, 0, 100)],
+    'dev/.system_generated/subagents/helper.json': [child('helper', 'Helper', 1)],
+    [agyPath('helper')]: [agyRow(0, '2026-12-05T07:01:10Z', { source: 'SYSTEM', type: 'SYSTEM_MESSAGE' }), agyModel(1, '2026-12-05T07:01:20Z', 'gemini-4-hydrogen-low', 10, 0, 1)],
+    [agyPath('scout')]: [agyRow(0, '2026-12-05T07:00:10Z', { source: 'SYSTEM', type: 'SYSTEM_MESSAGE' }), agyModel(1, '2026-12-05T07:00:20Z', 'gemini-4-hydrogen-medium', 10, 0, 1)]
+  });
+  const session = await runCollector({ runtime: 'antigravity', sessionId: 'host', full: true, antigravityBrainRoot: brain });
+  assert.equal(session.ok, true);
+  assert.equal(session.agents, 4);
+  // Spawn order: scout (step 1, no role → typeName), then dev, then dev's helper.
+  assert.deepEqual(session.by_launch.map((row) => row.launch), ['Основная сессия', 'research', 'Developer', 'Helper']);
+  const run = await runCollector({ runtime: 'antigravity', sessionId: 'host', launches: [{ rootAgentRef: 'dev', label: 'Разработка' }], hostLabel: 'Диспетчер', full: true, antigravityBrainRoot: brain });
+  assert.deepEqual(run.by_launch.map((row) => row.launch), ['Разработка', 'Helper', 'Диспетчер', 'research']);
+  assert.equal(run.steps, session.steps);
+});
