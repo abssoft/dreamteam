@@ -4,7 +4,7 @@
 // into the one the project-manager role reads. Read-only: no network, no
 // tracker, no Git mutation, no writes but the run directory.
 // Input: single CLI arg — JSON:
-//   {runtime:"codex"|"claude", projectRoot, repo?, key?, model?, modelsCachePath?,
+//   {runtime:"codex"|"claude"|"antigravity", projectRoot, repo?, key?, model?, modelsCachePath?,
 //    defaults?: {base?, delivery?, returns?}, tracker?: {kind, label?}}
 // `model` is the per-run override from the `модель <значение>` token;
 // `defaults` are the adapter's policy defaults; `tracker` names the dispatcher
@@ -20,13 +20,18 @@
 // size M, opus above and for `ультра`, opus for research, sonnet then opus up
 // the review depth; Codex — gpt-6.2-sol for developer XS/S, gpt-6.2-astra above
 // and for `ультра`, gpt-6.1-sol for research, gpt-6.1-terra for review but
-// depth 5, gpt-6.2-astra; the `*_ultra` rows are the
+// depth 5, gpt-6.2-astra; Antigravity — the invoke_subagent Model tier, which
+// names no model: flash (Hydrogen High) for developer XS/S, research XS/S and
+// review depth 1–2, pro (Hydrogen XHigh) for M–XL, research M–XL and depth
+// 3–4, inherit — the session's own model — at depth 5 and on every `*_ultra`
+// row; the `*_ultra` rows are the
 // only ones at the top effort, chosen by the `ультра` token alone); an
 // override fills every row verbatim. `spawn_args` — the ready launcher
 // parameters per launch row (every row but research, which the PRD skill
 // launches itself): Codex {fork_turns: "none", model, reasoning_effort} with
 // `model` absent when inherited; Claude {model} — its effort is a prompt
-// phrase, not a launcher parameter, and stays in `models`. Codex pairs are
+// phrase, not a launcher parameter, and stays in `models`; Antigravity
+// {Model} — the tier carries the thinking level, so `effort` is null. Codex pairs are
 // checked against ~/.codex/models_cache.json: efforts clamp to the model's
 // supported levels; a default absent from a readable cache degrades to
 // model: null (= inherit the session model) with warning_reason
@@ -109,6 +114,31 @@ const ROW_MODELS = Object.freeze({
     reviewer_depth_5: "gpt-6.2-astra",
     reviewer_ultra: "gpt-6.2-astra",
   }),
+  // invoke_subagent takes a tier, not a model id: flash_lite is Gemini 3.5
+  // Flash-Lite, flash and pro are Hydrogen at High and XHigh thinking, and
+  // inherit is the model the user chose for the session — the only way to
+  // Neon or Carbon.
+  antigravity: Object.freeze({
+    research: "pro",
+    research_xs: "flash",
+    research_s: "flash",
+    research_m: "pro",
+    research_l: "pro",
+    research_xl: "pro",
+    research_ultra: "inherit",
+    developer_xs: "flash",
+    developer_s: "flash",
+    developer_m: "pro",
+    developer_l: "pro",
+    developer_xl: "pro",
+    developer_ultra: "inherit",
+    reviewer_depth_1: "flash",
+    reviewer_depth_2: "flash",
+    reviewer_depth_3: "pro",
+    reviewer_depth_4: "pro",
+    reviewer_depth_5: "inherit",
+    reviewer_ultra: "inherit",
+  }),
 });
 
 // Requested efforts per row; Claude values are prompt phrases (null: no
@@ -156,6 +186,8 @@ const EFFORTS = Object.freeze({
     reviewer_depth_5: "xhigh",
     reviewer_ultra: "ultra",
   }),
+  // The tier already fixes the thinking level.
+  antigravity: Object.freeze(Object.fromEntries(Object.keys(ROW_MODELS.antigravity).map((row) => [row, null]))),
 });
 
 const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
@@ -224,7 +256,7 @@ export function spawnArgs(runtime, models) {
     const withModel = model === null ? {} : { model };
     args[row] = runtime === "codex"
       ? { fork_turns: "none", ...withModel, reasoning_effort: effort }
-      : withModel;
+      : runtime === "antigravity" ? { Model: model ?? "inherit" } : withModel;
   }
   return args;
 }
@@ -330,7 +362,8 @@ per row: research, research_xs … research_xl, research_ultra, developer_xs …
 developer_xl, developer_ultra, reviewer_depth_1 … reviewer_depth_5, reviewer_ultra),
 spawn_args (ready launcher parameters per launch row, passed verbatim: codex
 {fork_turns, model?, reasoning_effort} — model absent = inherit the session model;
-claude {model}, the effort phrase stays in models)}.
+claude {model}, the effort phrase stays in models; antigravity {Model} — the
+invoke_subagent tier flash | pro | inherit, effort null)}.
 ok:false codes: bad_args | bootstrap_error.
 `;
 
@@ -346,7 +379,7 @@ function main() {
     out({ ok: false, code: "bad_args" });
   }
   const { runtime, projectRoot, repo, model, modelsCachePath, key, defaults, tracker } = args ?? {};
-  if (!["codex", "claude"].includes(runtime) || typeof projectRoot !== "string" || projectRoot === "") {
+  if (!["codex", "claude", "antigravity"].includes(runtime) || typeof projectRoot !== "string" || projectRoot === "") {
     out({ ok: false, code: "bad_args" });
   }
   const repoPath = typeof repo === "string" && repo !== "" ? repo : projectRoot;

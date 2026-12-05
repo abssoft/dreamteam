@@ -109,6 +109,24 @@ test('codex default runs developer rows on gpt-6.2-sol then astra by size, resea
   });
 });
 
+test('antigravity rows are invoke_subagent tiers: flash for small, pro for M–XL and depth 3–4, inherit at depth 5 and ultra', async () => {
+  await withDir(async (root) => {
+    const result = probe({ runtime: 'antigravity', projectRoot: root });
+    assert.equal(result.ok, true);
+    const tier = (row) => result.models[row].model;
+    assert.deepEqual(DEVELOPER_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', 'pro']);
+    assert.deepEqual(REVIEWER_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', 'inherit']);
+    assert.deepEqual(RESEARCH_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', 'pro']);
+    assert.deepEqual(['research', 'research_ultra', 'developer_ultra', 'reviewer_ultra'].map(tier), ['pro', 'inherit', 'inherit', 'inherit']);
+    assert.ok(ROWS.every((row) => result.models[row].effort === null));
+    assert.deepEqual(Object.keys(result.spawn_args).sort(), [...LAUNCH_ROWS].sort());
+    assert.deepEqual(result.spawn_args.developer_m, { Model: 'pro' });
+    assert.deepEqual(result.spawn_args.reviewer_ultra, { Model: 'inherit' });
+    assert.deepEqual(probe({ runtime: 'antigravity', projectRoot: root, model: 'flash' }).spawn_args.developer_xl, { Model: 'flash' });
+    await rm(result.run_dir, { recursive: true, force: true });
+  });
+});
+
 test('the profile becomes the policy, rung by rung, with the tracker check and the terminology path', async () => {
   await withDir(async (root) => {
     const dir = await repo(root, { version: 1, tracker: { kind: 'file', prefix: 'PRJ' }, delivery: 'merge_push', references: { terminology: 'docs/terms.md' }, checks: ['npm test'], worktree: { root: '.worktrees' } });
