@@ -178,8 +178,8 @@ const LIMITS = Object.freeze({
 // Tool-call fees and ChatGPT/Codex subscription billing are deliberately out
 // of scope; the rendered column is therefore named "$ токены".
 const PRICING_CATALOG = Object.freeze({
-    version: "2026-11-18",
-    checked_at: "2026-11-18",
+    version: "2026-12-05",
+    checked_at: "2026-12-05",
     basis: "official_api_model_token_rates",
     sources: Object.freeze([
         "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
@@ -193,7 +193,8 @@ const PRICING_CATALOG = Object.freeze({
         "https://developers.openai.com/api/docs/models/gpt-5.6-terra",
         "https://developers.openai.com/api/docs/models/gpt-5.6-luna",
         "https://developers.openai.com/api/docs/guides/fast-mode",
-        "https://platform.claude.com/docs/en/about-claude/pricing"
+        "https://platform.claude.com/docs/en/about-claude/pricing",
+        "https://aistudio.google.com/docs/pricing"
     ]),
     models: Object.freeze([
         {
@@ -302,6 +303,26 @@ const PRICING_CATALOG = Object.freeze({
             snapshot: /^claude-haiku-5-5-\d{8}$/,
             standard: Object.freeze({ uncached_input: 100, cache_read_input: 10, cache_write_5m: 125, cache_write_1h: 200, output: 500 }),
             long_context: Object.freeze({ threshold: 100_000, input_multiplier: 5, output_multiplier: 5 })
+        },
+        // Gemini 4 caches implicitly only: a cache write is billed as plain
+        // input. Priority tier is 1.8x every standard rate.
+        {
+            key: "gemini-4-carbon", provider: "google", ids: Object.freeze(["gemini-4-carbon", "gemini-4-argon"]),
+            snapshot: /^gemini-4-carbon-[\w.-]+$/,
+            standard: Object.freeze({ uncached_input: 4_000, cache_read_input: 200, cache_write_input: 4_000, output: 20_000 }),
+            fast_multiplier: 1.8
+        },
+        {
+            key: "gemini-4-neon", provider: "google", ids: Object.freeze(["gemini-4-neon"]),
+            snapshot: /^gemini-4-neon-[\w.-]+$/,
+            standard: Object.freeze({ uncached_input: 3_000, cache_read_input: 150, cache_write_input: 3_000, output: 15_000 }),
+            fast_multiplier: 1.8
+        },
+        {
+            key: "gemini-4-hydrogen", provider: "google", ids: Object.freeze(["gemini-4-hydrogen"]),
+            snapshot: /^gemini-4-hydrogen-[\w.-]+$/,
+            standard: Object.freeze({ uncached_input: 1_500, cache_read_input: 75, cache_write_input: 1_500, output: 7_500 }),
+            fast_multiplier: 1.8
         }
     ])
 });

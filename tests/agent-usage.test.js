@@ -595,6 +595,23 @@ test('Claude prices Fable 5.2 and Haiku 5.5 (5x above 100k prompt tokens) at the
   assert.equal(byModel['claude-haiku-5-5'], 0.0775);
 });
 
+test('Gemini 4 Carbon, Neon and Hydrogen are priced at the official standard rates; Argon routes to Carbon', async () => {
+  const usage = { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 200, output_tokens: 100 };
+  const projectsRoot = await makeLogs({
+    'proj/sess-gemini.jsonl': ['gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon'].map((model, i) =>
+      claudeAssistant({ requestId: `g${i}`, model, at: `2026-01-01T10:0${i}:00.000Z`, usage }))
+  });
+  const result = await runCollector({ runtime: 'claude', sessionId: 'sess-gemini', full: true, claudeProjectsRoot: projectsRoot });
+  assert.equal(result.ok, true);
+  assert.equal(result.pricing.status, 'priced');
+  // carbon: 1000*4 + 200*0.2 + 100*20 = 6040 µ$; neon: 3000 + 30 + 1500 = 4530; hydrogen: 1500 + 15 + 750 = 2265.
+  const byModel = Object.fromEntries(result.by_model.map((row) => [row.model, row.token_cost_usd]));
+  assert.equal(byModel['gemini-4-carbon'], 0.00604);
+  assert.equal(byModel['gemini-4-neon'], 0.00453);
+  assert.equal(byModel['gemini-4-hydrogen'], 0.002265);
+  assert.equal(byModel['gemini-4-argon'], 0.00604);
+});
+
 test('Claude whole-session scope sums the transcript plus every subagent file per model', async () => {
   const projectsRoot = await makeLogs({
     'proj/sess-uuid.jsonl': [
