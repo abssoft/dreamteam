@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, writeFile, mkdir } from 'node:fs/promises';
+import { cp, mkdtemp, readFile, realpath, rm, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -171,6 +171,20 @@ test('the line is also written to run_dir/bootstrap.json, for a context that los
     const report = probe({ runtime: 'claude', projectRoot: dir, repo: dir, key: 'DT-1' });
     const saved = JSON.parse(await readFile(join(report.run_dir, 'bootstrap.json'), 'utf8'));
     assert.deepEqual(saved, report);
+    await rm(report.run_dir, { recursive: true, force: true });
+  });
+});
+
+test('an Antigravity install keeps plugin.json at the plugin root: the version is read from there', async () => {
+  await withDir(async (root) => {
+    const plugin = join(root, 'dream-team');
+    await cp(join(process.cwd(), 'contracts'), join(plugin, 'contracts'), { recursive: true });
+    await cp(join(process.cwd(), 'skills', 'project-manager'), join(plugin, 'skills', 'project-manager'), { recursive: true });
+    await writeFile(join(plugin, 'plugin.json'), JSON.stringify({ name: 'dream-team', version: '9.8.7' }));
+    const script = join(plugin, 'skills', 'project-manager', 'scripts', 'bootstrap.mjs');
+    const report = JSON.parse(execFileSync(process.execPath, [script, JSON.stringify({ runtime: 'claude', projectRoot: root })], { encoding: 'utf8' }));
+    assert.equal(report.ok, true);
+    assert.equal(report.version, '9.8.7');
     await rm(report.run_dir, { recursive: true, force: true });
   });
 });

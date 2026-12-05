@@ -355,11 +355,16 @@ function main() {
 
   const scriptsDir = dirname(fileURLToPath(import.meta.url));
   const pluginRoot = resolve(scriptsDir, "..", "..", "..");
+  // Claude Code and Codex keep the manifest in .claude-plugin/; Antigravity
+  // installs the plugin with a plugin.json at its root.
   let version = null;
-  try {
-    version = JSON.parse(readFileSync(join(pluginRoot, ".claude-plugin", "plugin.json"), "utf8")).version ?? null;
-  } catch {
-    version = null;
+  for (const manifest of [join(pluginRoot, ".claude-plugin", "plugin.json"), join(pluginRoot, "plugin.json")]) {
+    try {
+      version = JSON.parse(readFileSync(manifest, "utf8")).version ?? null;
+      break;
+    } catch {
+      version = null;
+    }
   }
   const present = ROLES.filter((role) => existsSync(join(pluginRoot, "skills", role, "SKILL.md")));
 
