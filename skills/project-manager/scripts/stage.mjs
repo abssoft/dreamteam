@@ -55,6 +55,8 @@ tailscale_failed|port_range_exhausted|stage_limit_reached (running[])|
 migrations_unavailable|migration_failed_base|stage_error.
 Migration of the branch failed: ok:true, migrations.error
 "migration_failed_branch", the stage started on the old schema.
+migrations_unavailable: migrations.error_tail is the tail of the failed
+\`pending\` output (the whole output is in stage.log).
 `;
 
 const HEALTH_BUDGET_MS = 180_000;
@@ -235,14 +237,15 @@ function migrate(gate, target, vars, base) {
   const result = { applied: [], error: null, branch_migrations: [], base_migrations: [], error_path: null, error_tail: null };
   if (!migrations) return result;
   const options = { cwd: target.checkout, env: stageEnv(gate.profile.stage, vars), log: join(target.checkout, STAGE_LOG), capture: true };
+  const unavailable = (run) => ({ ...result, error: "migrations_unavailable", error_tail: run.output.trim().slice(-1500) });
   const pending = runCommand(substitute(migrations.pending, vars), options);
-  if (pending.code !== 0) return { ...result, error: "migrations_unavailable" };
+  if (pending.code !== 0) return unavailable(pending);
   const list = names(pending.stdout);
   if (list.length === 0) return result;
   const apply = runCommand(substitute(migrations.apply, vars), options);
   if (apply.code === 0) return { ...result, applied: list };
   const again = runCommand(substitute(migrations.pending, vars), options);
-  if (again.code !== 0) return { ...result, error: "migrations_unavailable" };
+  if (again.code !== 0) return unavailable(again);
   const remaining = names(again.stdout);
   const added = git(target.checkout, ["diff", "--name-only", "--diff-filter=A", `${base}...HEAD`]);
   const addedPaths = added.ok ? added.stdout.split("\n").filter(Boolean) : [];
