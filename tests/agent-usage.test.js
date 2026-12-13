@@ -873,7 +873,7 @@ test('Claude sums root and nested subagents with per-request dedup and full inpu
     'proj/sess-uuid/subagents/agent-child1.jsonl': [
       claudeAssistant({
         requestId: 'req3', model: 'claude-sonnet-5', at: '2026-01-01T10:02:00.000Z',
-        usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 5 }
+        usage: { input_tokens: 1010, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 5 }
       })
     ]
   });
@@ -889,7 +889,7 @@ test('Claude sums root and nested subagents with per-request dedup and full inpu
   assert.equal(result.agents, 2);
   assert.deepEqual(result.models, ['claude-sonnet-5'], '<synthetic> never reaches the model list');
   // input = input_tokens + cache_creation + cache_read; req1 keeps only the last record.
-  assert.deepEqual(result.tokens, tokenBreakdown(610, 300, 45, 200));
+  assert.deepEqual(result.tokens, tokenBreakdown(1610, 300, 45, 200));
   // Steps = distinct API requests with usage: req1 (deduped) + req3; the
   // usage-less <synthetic> req2 does not count.
   assert.equal(result.steps, 2);
@@ -899,6 +899,7 @@ test('Claude sums root and nested subagents with per-request dedup and full inpu
   assert.equal(result.cost_usd, null);
   assert.deepEqual(result.unpriced_models, ['claude-sonnet-5']);
   assert.deepEqual(result.pricing.issues.map((issue) => issue.code), ['tariff_not_found']);
+  assert.match(result.rendered.total_row, /\| 0\.002<br>\+неизвестно \|$/);
   // The nested subagent rows under the parent's tool_use description.
   assert.deepEqual(result.by_launch.map((row) => row.launch), ['Ревью', 'Помощник ревью']);
 });
@@ -1242,7 +1243,7 @@ test('Claude normalizes cache reads and exact mixed 5m/1h cache writes', async (
   assert.equal(result.analysis.cache.write, result.tokens.cache_write_input);
 });
 
-test('pricing matches documented snapshots and fails the report closed on an unknown model', async () => {
+test('pricing reports the known subtotal alongside an unknown model', async () => {
   const projectsRoot = await makeLogs({
     'proj/sess-uuid/subagents/agent-root1.jsonl': [
       claudeAssistant({
@@ -1276,7 +1277,8 @@ test('pricing matches documented snapshots and fails the report closed on an unk
   assert.match(first, /\| 1 \| 1 000 \| 100 \| 0\.003 \|$/);
   assert.match(second, /^\| PRD<br>\*mystery-9 · standard\* \| 0м 0с \| /);
   assert.match(second, /\| 1 \| 50 \| 5 \| тариф не определён \|$/);
-  assert.match(result.rendered.total_row, /^\| \*\*ИТОГО\*\* \| .* \| 2 \| 1 050 \| 105 \| тариф не определён \|$/);
+  assert.match(result.rendered.total_row, /^\| \*\*ИТОГО\*\* \| .* \| 2 \| 1 050 \| 105 \| 0\.003<br>\+неизвестно \|$/);
+  assert.match(result.comment_html, / · \$ 0\.003<br>\+неизвестно<\/p>/);
 });
 
 // --- rendering ----------------------------------------------------------------

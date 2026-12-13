@@ -25,7 +25,7 @@ Resolve `<plugin_root>` from this skill file's installed location.
 | `sessionId` | Required hosting-session UUID; in Antigravity the conversation id, `$ANTIGRAVITY_CONVERSATION_ID` in the agent's shell. |
 | `rootAgentRef` | Codex spawned task path/thread id, Claude Task `agentId`, or the Antigravity conversation id of the launched agent. Omit or pass `null` for the session transcript plus all descendants. |
 | `launches` | `[{rootAgentRef, label}, …]` — several finished launches of this session rendered as one table with one «ИТОГО», in array order. Labels and refs must be unique: number a repeated stage («Разработка 2»). Passed instead of `rootAgentRef`. |
-| `hostLabel` | Caller-owned name for the hosting session's own row beside `launches` — «Диспетчер» in a Dispatcher run. Valid only with `launches` and unique against their labels. The row is the host thread itself; whatever the session spawned outside `launches` rows after it under its own name, so the table's «ИТОГО» is exactly what the whole session spent. Fail-closed: no session log, no table. |
+| `hostLabel` | Caller-owned name for the hosting session's own row beside `launches` — «Диспетчер» in a Dispatcher run. Valid only with `launches` and unique against their labels. The row is the host thread itself; whatever the session spawned outside `launches` rows after it under its own name, so the table's «ИТОГО» covers the whole session. Fail-closed: no session log, no table. |
 | `label` | Caller-owned display name. Required for one launch; the `launches` default is «Прогон», the whole-session default «Основная сессия». |
 | `analyze` | Optional boolean, default `false`. Use `true` only when the request asks for «анализ» or why the context grew. |
 | `full` | Optional boolean, default `false`. Adds the machine-readable fields to stdout. Tests and debugging only — workflows paste rendered strings and never pass it. |
@@ -43,7 +43,7 @@ A run's terminal report is one `launches` call over every launch collected in th
     block,           // the complete «Затрачено» table for the call's scope
     table_header,
     rows,            // one line per thread × model × service tier: the launch root, then every subagent it spawned under its own name, launch order
-    total_row,       // «ИТОГО»; omitted when the table has a single row
+    total_row,       // «ИТОГО»; omitted for a fully priced single-row table
     analysis_block?  // analyze: true only
   },
   comment_html
@@ -72,7 +72,7 @@ Each request is priced before aggregation using integer nano-USD. Serialization 
 
 Codex tier evidence comes from the latest `thread_settings_applied` before the request. `default` means Standard, and a thread that never records a tier prices as `default` too — user rollouts write `service_tier` explicitly while spawned subagent threads omit the field, so absence is the unset default, not an unknown override. A configured `fast`/`priority` request is unpriced unless the usage event proves the actual tier, because Fast may downgrade to Standard. `model_rerouted` and `model/rerouted` move the next request to the reported target model.
 
-Pricing is fail-closed. If any request lacks a provable model/tier/tariff, or its usage conflicts, the report-level `token_cost_usd`, `cost_usd`, and `cost_breakdown_usd` are `null`; no partial total is emitted. `pricing.issues` contains machine-readable entries whose `code` is one of `unknown_model`, `missing_service_tier`, `actual_service_tier_unknown`, `tariff_not_found`, `usage_mismatch`, or `invalid_token_breakdown`.
+Pricing is fail-closed. If any request lacks a provable model/tier/tariff, or its usage conflicts, the report-level `token_cost_usd`, `cost_usd`, and `cost_breakdown_usd` are `null`. The rendered total shows the sum of priced requests with «+неизвестно» on the next line. `pricing.issues` contains machine-readable entries whose `code` is one of `unknown_model`, `missing_service_tier`, `actual_service_tier_unknown`, `tariff_not_found`, `usage_mismatch`, or `invalid_token_breakdown`.
 
 `token_cost_usd` is the exact model-token cost under the catalog's frozen official API tariff. It is not proof of the actual ChatGPT/Codex invoice. Subscription billing and separately priced tool calls are listed in `pricing.excluded` and never included.
 
@@ -96,4 +96,4 @@ When `analyze: true`, paste `rendered.analysis_block` after `rendered.block`. Th
 
 `ok: false` returns `{code, warning_line}`. Possible codes: `bad_args`, `logs_not_found`, `root_not_found`, `ambiguous_root`, `workflow_run_incomplete`, `timestamps_missing`, `log_limit_exceeded`, `collector_error`.
 
-Paste script-owned renderings verbatim and whole: a launch that spawned subagents (a developer's helpers, a PRD interview's research children) renders each of them as its own row after the launch row, and the «ИТОГО» is the sum of every row printed — a table with rows dropped understates the run. Collection is best-effort: failure never blocks the hosting workflow.
+Paste script-owned renderings verbatim and whole: a launch that spawned subagents (a developer's helpers, a PRD interview's research children) renders each of them as its own row after the launch row, and the «ИТОГО» covers all of those rows. Collection is best-effort: failure never blocks the hosting workflow.

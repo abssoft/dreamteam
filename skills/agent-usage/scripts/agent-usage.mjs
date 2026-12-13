@@ -96,10 +96,9 @@
 // own working time inside that launch) for assembling a multi-launch table over
 // rendered.table_header; rendered.total_row is the «ИТОГО» line
 // closing rendered.block (report-level wall time, summed tokens/steps/cost —
-// per-model wall sums may exceed its time; when any request is unpriceable
-// the $ cell says «тариф не определён»). A one-row table carries no ИТОГО —
-// total_row is omitted and the block ends at its single data row, since the
-// total would only repeat it. The caller never totals across launches
+// per-model wall sums may exceed its time). The $ cell shows the known
+// subtotal with «+неизвестно» below it when pricing is incomplete.
+// A fully priced one-row table omits ИТОГО. The caller never totals across launches
 // itself (digit formatting is script-only): a run-level table with one
 // ИТОГО comes from a `launches` call, whose rendered.block is complete.
 // comment_html is the same breakdown as one HTML fragment for trackers
@@ -140,7 +139,7 @@
 // cache_write_input; total = input + output; deprecated cached_input is an
 // alias of cache_read_input. Exact request prices use the versioned catalog
 // below. If any request cannot be priced, report-level token_cost_usd and its
-// cost_usd compatibility alias are null; no partial subtotal is emitted.
+// cost_usd compatibility alias are null; the rendered subtotal still includes priced requests.
 // Codex: rollout files under ~/.codex/{sessions,archived_sessions}; the root
 // thread is the one whose session_meta thread_spawn has
 // parent_thread_id === sessionId and agent_path === rootAgentRef; for
@@ -582,7 +581,7 @@ function usageLedger() {
                     agg.steps += entry.steps;
                     addTokens(agg.tokens, entry.tokens);
                     if (entry.unpriced) agg.unpriced = true;
-                    else for (const key of Object.keys(agg.nano)) agg.nano[key] += entry.nano[key];
+                    for (const key of Object.keys(agg.nano)) agg.nano[key] += entry.nano[key];
                 }
             }
             const sorted = [...aggregate.values()].sort((a, b) => a.model.localeCompare(b.model));
@@ -594,9 +593,10 @@ function usageLedger() {
                 addTokens(tokens, entry.tokens);
                 steps += entry.steps;
                 if (entry.unpriced) anyUnpriced = true;
-                else for (const key of Object.keys(nano)) nano[key] += entry.nano[key];
+                for (const key of Object.keys(nano)) nano[key] += entry.nano[key];
             }
-            const totalCost = anyUnpriced ? null : nanoToUsd(nano.total);
+            const knownCost = nanoToUsd(nano.total);
+            const totalCost = anyUnpriced ? null : knownCost;
             return {
                 by_launch: by_launch.map(({ unpriced, ...row }) => row),
                 by_model: sorted.map((entry) => ({
@@ -613,6 +613,7 @@ function usageLedger() {
                 steps,
                 token_cost_usd: totalCost,
                 cost_usd: totalCost,
+                known_cost_usd: knownCost,
                 cost_breakdown_usd: anyUnpriced ? null : costBreakdown(nano),
                 unpriced_models: sorted.filter((entry) => entry.unpriced).map((entry) => entry.model),
                 pricing: {
@@ -693,7 +694,7 @@ function formatCost(value) {
     return value === null ? "тариф не определён" : (Math.trunc(value * 1000) / 1000).toFixed(3);
 }
 
-function renderUsage({ label, wall_seconds, by_launch, tokens, steps, cost_usd }) {
+function renderUsage({ label, wall_seconds, by_launch, tokens, steps, cost_usd }, knownCost) {
     const entries = by_launch.length > 0
         ? by_launch
         : [{ launch: label, model: "неизвестно", service_tier: "unknown", wall_seconds, steps: 0, tokens: emptyTokens(), cost_usd: null }];
@@ -714,11 +715,8 @@ function renderUsage({ label, wall_seconds, by_launch, tokens, steps, cost_usd }
         )
         .join("\n");
 
-    const totalCost = formatCost(cost_usd);
-    // The ИТОГО line closes a multi-row block: launch-level wall time
-    // (per-model wall sums may exceed it) plus the summed tokens/steps/cost.
-    // A one-row table skips it — the total would only repeat the row.
-    const total_row = entries.length > 1
+    const totalCost = formatCost(knownCost) + (cost_usd === null ? "<br>+неизвестно" : "");
+    const total_row = entries.length > 1 || cost_usd === null
         ? [
             "",
             "**ИТОГО**",
@@ -741,7 +739,7 @@ function renderUsage({ label, wall_seconds, by_launch, tokens, steps, cost_usd }
         )
         .join("");
     const comment_html =
-        `<p>Метрики ${escapeHtml(label)}: ${formatWall(wall_seconds)} · шаги ${formatThousands(steps)} · ${cost_usd === null ? "тариф не определён" : `$ ${totalCost}`}</p><ul>${items}</ul>`;
+        `<p>Метрики ${escapeHtml(label)}: ${formatWall(wall_seconds)} · шаги ${formatThousands(steps)} · $ ${totalCost}</p><ul>${items}</ul>`;
 
     return {
         rendered: {
@@ -1449,6 +1447,7 @@ function wallTracker() {
 function emit(label, span, agents, models, ledger, source, analysis, full) {
     const { min, max, active_ms } = span.result();
     if (min === undefined || max === undefined || max < min) failWith("timestamps_missing");
+    const { known_cost_usd, ...usage } = ledger.result();
     const result = {
         ok: true,
         label,
@@ -1457,10 +1456,10 @@ function emit(label, span, agents, models, ledger, source, analysis, full) {
         ended_at: new Date(max).toISOString(),
         agents,
         models: [...models].sort(),
-        ...ledger.result(),
+        ...usage,
         source
     };
-    const rendered = renderUsage(result);
+    const rendered = renderUsage(result, known_cost_usd);
     // Analysis is opt-in and stays a separate field: existing callers paste
     // rendered.block unchanged and never see it.
     if (analysis) {
