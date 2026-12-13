@@ -13,6 +13,7 @@ import { mkdirSync, openSync, writeFileSync } from "node:fs";
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
 import { join } from "node:path";
+import { stopLsd } from "./lib/lsd.mjs";
 import {
   LOCAL_DIR, MAIN_STAGE, SETUP_LOG, STAGE_LOG,
   allocatePorts, git, loadEnvironment, mainPorts, ownListener, portBusy, readTreeLocal,
@@ -451,6 +452,8 @@ async function cleanup(gate, key, primarySide) {
     else if (dirty) reason = `незакоммиченные изменения: ${status.stdout.split("\n").slice(0, 5).join("; ")}`;
     else if (!stopped) reason = "стейдж не остановлен";
     if (reason === null) {
+      const lsdWarning = stopLsd(tree.path);
+      if (lsdWarning) warnings.push({ code: lsdWarning, detail: `lsd stop failed for ${tree.path}` });
       const removed = git(gate.primary, ["worktree", "remove", tree.path]);
       if (removed.ok) actions.push(`worktree remove ${tree.path}`);
       else reason = `git worktree remove: ${removed.stderr.slice(0, 200)}`;

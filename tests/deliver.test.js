@@ -6,13 +6,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const scriptPath = join(process.cwd(), 'skills', 'project-manager', 'scripts', 'deliver.mjs');
 const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const deliver = (args) => JSON.parse(execFileSync(process.execPath, [scriptPath, JSON.stringify(args)], { encoding: 'utf8' }));
+const deliver = (args, env = process.env) => JSON.parse(execFileSync(process.execPath, [scriptPath, JSON.stringify(args)], { encoding: 'utf8', env }));
 
 async function withRepo(fn, { hostileHooks = false, origin = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dt-deliver-'));
@@ -122,8 +122,13 @@ test('mode push (delivery branch) pushes the task branch, never the base, and ma
     assert.equal(git(bare, ['rev-parse', 'main']), git(repo, ['rev-parse', 'main']), 'main is untouched');
     const tree = join(root, 'tree');
     git(repo, ['worktree', 'add', '-q', '-b', 'PRJ-5', tree, 'main']);
-    const removed = deliver({ mode: 'push', workspace: tree, key: 'PRJ-5', base: 'main', toplevel: repo, removeWorktree: true });
+    const bin = join(root, 'lsd');
+    const log = join(root, 'lsd-call');
+    await writeFile(bin, '#!/bin/sh\nif [ "$1" = "--help" ]; then echo "Where a symbol is declared"; else test -d "$2" || exit 1; printf "%s\\n" "$2" > "$LSD_TEST_LOG"; fi\n');
+    await chmod(bin, 0o755);
+    const removed = deliver({ mode: 'push', workspace: tree, key: 'PRJ-5', base: 'main', toplevel: repo, removeWorktree: true }, { ...process.env, PATH: `${root}:${process.env.PATH}`, LSD_TEST_LOG: log });
     assert.deepEqual([removed.pushed, removed.worktree_removed], [true, true]);
+    assert.equal(await readFile(log, 'utf8'), `${tree}\n`);
   }, { origin: true });
 });
 

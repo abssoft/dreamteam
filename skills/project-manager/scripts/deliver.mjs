@@ -37,6 +37,7 @@
 
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { stopLsd } from "./lib/lsd.mjs";
 
 function out(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -226,6 +227,8 @@ function modePush({ workspace, key, base, remote = "origin", toplevel, removeWor
     if (typeof toplevel !== "string" || toplevel === "" || toplevel === workspace) {
       warnings.push("worktree_remove_skipped");
     } else {
+      const lsdWarning = stopLsd(workspace);
+      if (lsdWarning) warnings.push(lsdWarning);
       const removal = git(toplevel, ["worktree", "remove", workspace], { allowFail: true });
       if (removal.ok) worktreeRemoved = true;
       else warnings.push("worktree_remove_failed");
