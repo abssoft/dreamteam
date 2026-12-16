@@ -6,7 +6,7 @@
   "plugins": [
     {
       "name": "dream-team",
-      "version": "7.19.2",
+      "version": "7.20.0",
       "source": {
         "source": "url",
         "url": "./"
