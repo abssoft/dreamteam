@@ -177,10 +177,11 @@ const LIMITS = Object.freeze({
 // Tool-call fees and ChatGPT/Codex subscription billing are deliberately out
 // of scope; the rendered column is therefore named "$ токены".
 const PRICING_CATALOG = Object.freeze({
-    version: "2026-12-05",
-    checked_at: "2026-12-05",
+    version: "2026-12-16",
+    checked_at: "2026-12-16",
     basis: "official_api_model_token_rates",
     sources: Object.freeze([
+        "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
         "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
         "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
         "https://developers.openai.com/api/docs/models/gpt-6.1-sol",
@@ -196,6 +197,13 @@ const PRICING_CATALOG = Object.freeze({
         "https://aistudio.google.com/docs/pricing"
     ]),
     models: Object.freeze([
+        {
+            key: "gpt-6.3-astra", provider: "openai", ids: Object.freeze(["gpt-6.3-astra"]),
+            snapshot: /^gpt-6\.3-astra-\d{4}-\d{2}-\d{2}$/,
+            standard: Object.freeze({ uncached_input: 8_000, cache_read_input: 400, cache_write_input: 10_000, output: 40_000 }),
+            fast_multiplier: 2,
+            long_context: Object.freeze({ threshold: 272_000, input_multiplier: 2, output_multiplier: 1.5 })
+        },
         {
             key: "gpt-6.2-astra", provider: "openai", ids: Object.freeze(["gpt-6.2-astra"]),
             snapshot: /^gpt-6\.2-astra-\d{4}-\d{2}-\d{2}$/,
