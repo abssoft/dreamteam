@@ -612,6 +612,19 @@ test('Gemini 4 Carbon, Neon and Hydrogen are priced at the official standard rat
   assert.equal(byModel['gemini-4-argon'], 0.00604);
 });
 
+test('Gemini Helium is priced at the official standard rate under every id Antigravity writes', async () => {
+  const usage = { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 200, output_tokens: 100 };
+  const models = ['gemini-helium', 'gemini-4-helium', 'gemini-helium-medium', 'gemini-helium-tiered-xhigh'];
+  const projectsRoot = await makeLogs({
+    'proj/sess-helium.jsonl': models.map((model, i) =>
+      claudeAssistant({ requestId: `h${i}`, model, at: `2026-01-01T10:0${i}:00.000Z`, usage }))
+  });
+  const result = await runCollector({ runtime: 'claude', sessionId: 'sess-helium', full: true, claudeProjectsRoot: projectsRoot });
+  assert.equal(result.pricing.status, 'priced');
+  // 1000*1.5 + 200*0.075 + 100*7.5 = 2265 µ$
+  assert.deepEqual(result.by_model.map((row) => row.token_cost_usd), models.map(() => 0.002265));
+});
+
 test('Gemini 3.5 Flash-Lite, the Antigravity flash_lite subagent model, is priced at the official standard rate', async () => {
   const projectsRoot = await makeLogs({
     'proj/sess-lite.jsonl': [claudeAssistant({ requestId: 'fl', model: 'gemini-3.5-flash-lite', at: '2026-01-01T10:00:00.000Z',
