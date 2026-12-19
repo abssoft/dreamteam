@@ -177,8 +177,8 @@ const LIMITS = Object.freeze({
 // Tool-call fees and ChatGPT/Codex subscription billing are deliberately out
 // of scope; the rendered column is therefore named "$ токены".
 const PRICING_CATALOG = Object.freeze({
-    version: "2026-12-16",
-    checked_at: "2026-12-16",
+    version: "2026-12-19",
+    checked_at: "2026-12-19",
     basis: "official_api_model_token_rates",
     sources: Object.freeze([
         "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
@@ -328,6 +328,12 @@ const PRICING_CATALOG = Object.freeze({
         {
             key: "gemini-4-hydrogen", provider: "google", ids: Object.freeze(["gemini-4-hydrogen"]),
             snapshot: /^gemini-4-hydrogen-[\w.-]+$/,
+            standard: Object.freeze({ uncached_input: 1_500, cache_read_input: 75, cache_write_input: 1_500, output: 7_500 }),
+            fast_multiplier: 1.8
+        },
+        {
+            key: "gemini-helium", provider: "google", ids: Object.freeze(["gemini-helium", "gemini-4-helium"]),
+            snapshot: /^gemini-helium-[\w.-]+$/,
             standard: Object.freeze({ uncached_input: 1_500, cache_read_input: 75, cache_write_input: 1_500, output: 7_500 }),
             fast_multiplier: 1.8
         },
