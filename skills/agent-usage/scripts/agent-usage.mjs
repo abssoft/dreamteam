@@ -177,8 +177,8 @@ const LIMITS = Object.freeze({
 // Tool-call fees and ChatGPT/Codex subscription billing are deliberately out
 // of scope; the rendered column is therefore named "$ токены".
 const PRICING_CATALOG = Object.freeze({
-    version: "2026-12-19",
-    checked_at: "2026-12-19",
+    version: "2026-12-22",
+    checked_at: "2026-12-22",
     basis: "official_api_model_token_rates",
     sources: Object.freeze([
         "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
@@ -286,6 +286,11 @@ const PRICING_CATALOG = Object.freeze({
             standard: Object.freeze({ uncached_input: 10_000, cache_read_input: 1_000, cache_write_5m: 12_500, cache_write_1h: 20_000, output: 50_000 })
         },
         {
+            key: "claude-opus-5-6", provider: "claude", ids: Object.freeze(["claude-opus-5-6"]),
+            snapshot: /^claude-opus-5-6-\d{8}$/,
+            standard: Object.freeze({ uncached_input: 4_000, cache_read_input: 200, cache_write_5m: 5_000, cache_write_1h: 8_000, output: 20_000 })
+        },
+        {
             key: "claude-opus-5-5", provider: "claude", ids: Object.freeze(["claude-opus-5-5"]),
             snapshot: /^claude-opus-5-5-\d{8}$/,
             standard: Object.freeze({ uncached_input: 4_000, cache_read_input: 200, cache_write_5m: 5_000, cache_write_1h: 8_000, output: 20_000 })
@@ -294,6 +299,11 @@ const PRICING_CATALOG = Object.freeze({
             key: "claude-opus-5", provider: "claude", ids: Object.freeze(["claude-opus-5"]),
             snapshot: /^claude-opus-5-\d{8}$/,
             standard: Object.freeze({ uncached_input: 5_000, cache_read_input: 500, cache_write_5m: 6_250, cache_write_1h: 10_000, output: 25_000 })
+        },
+        {
+            key: "claude-sonnet-5-6", provider: "claude", ids: Object.freeze(["claude-sonnet-5-6"]),
+            snapshot: /^claude-sonnet-5-6-\d{8}$/,
+            standard: Object.freeze({ uncached_input: 2_000, cache_read_input: 100, cache_write_5m: 2_500, cache_write_1h: 4_000, output: 10_000 })
         },
         {
             key: "claude-sonnet-5-5", provider: "claude", ids: Object.freeze(["claude-sonnet-5-5"]),
