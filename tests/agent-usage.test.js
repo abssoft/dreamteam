@@ -612,6 +612,26 @@ test('Gemini 4 Carbon, Neon and Hydrogen are priced at the official standard rat
   assert.equal(byModel['gemini-4-argon'], 0.00604);
 });
 
+test('Claude Opus 5.6 and Sonnet 5.6 are priced at the official standard rates', async () => {
+  const usage = {
+    input_tokens: 1000, cache_read_input_tokens: 200, output_tokens: 100,
+    cache_creation_input_tokens: 300,
+    cache_creation: { ephemeral_5m_input_tokens: 200, ephemeral_1h_input_tokens: 100 }
+  };
+  const models = ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-6-20261201'];
+  const projectsRoot = await makeLogs({
+    'proj/sess-claude56.jsonl': models.map((model, i) =>
+      claudeAssistant({ requestId: `c${i}`, model, at: `2026-01-01T10:0${i}:00.000Z`, usage }))
+  });
+  const result = await runCollector({ runtime: 'claude', sessionId: 'sess-claude56', full: true, claudeProjectsRoot: projectsRoot });
+  assert.equal(result.pricing.status, 'priced');
+  const byModel = Object.fromEntries(result.by_model.map((row) => [row.model, row.token_cost_usd]));
+  // opus: 1000*4 + 200*0.2 + 200*5 + 100*8 + 100*20 = 7840 µ$; sonnet: 2000 + 20 + 500 + 400 + 1000 = 3920 µ$
+  assert.equal(byModel['claude-opus-5-6'], 0.00784);
+  assert.equal(byModel['claude-sonnet-5-6'], 0.00392);
+  assert.equal(byModel['claude-sonnet-5-6-20261201'], 0.00392);
+});
+
 test('Gemini Helium is priced at the official standard rate under every id Antigravity writes', async () => {
   const usage = { input_tokens: 1000, cache_creation_input_tokens: 0, cache_read_input_tokens: 200, output_tokens: 100 };
   const models = ['gemini-helium', 'gemini-4-helium', 'gemini-helium-medium', 'gemini-helium-tiered-xhigh'];
