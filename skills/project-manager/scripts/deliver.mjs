@@ -34,9 +34,18 @@
 //    → delivery `branch`: workspace must hold a clean checkout of <key>;
 //      push -u <remote> <key>. removeWorktree:true (with toplevel != workspace)
 //      then removes the worktree; a failed removal is a warning, never a rollback.
+//  {mode:"documents", workspace, source, base?="main", delivery?="merge_push", remote?="origin", push?=true}
+//    → one commit of the finished items' documents under <source>/docs/prd/, the
+//      message naming their keys. It is built on a temporary index, so uncommitted
+//      work in the checkout neither blocks it nor gets into it. merge_push:
+//      workspace holds <base>; sync, commit on top, fast-forward, push — the one
+//      commit the role puts on the base itself. branch: the commit lands on the
+//      local branch `prd-archive`, which a human merges.
 
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { stopLsd } from "./lib/lsd.mjs";
 
 function out(value) {
@@ -44,9 +53,12 @@ function out(value) {
   process.exit(0);
 }
 
-function git(cwd, args, { allowFail = false } = {}) {
+const DOCUMENTS = "docs/prd";
+const DOCUMENTS_BRANCH = "prd-archive";
+
+function git(cwd, args, { allowFail = false, env = process.env } = {}) {
   try {
-    return { ok: true, status: 0, stdout: execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim() };
+    return { ok: true, status: 0, stdout: execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim() };
   } catch (error) {
     const result = { ok: false, status: error.status ?? null, stdout: (error.stdout ?? "").toString().trim(), stderr: (error.stderr ?? "").toString().trim() };
     if (allowFail) return result;
@@ -55,6 +67,7 @@ function git(cwd, args, { allowFail = false } = {}) {
 }
 
 const isText = (value) => typeof value === "string" && value !== "";
+const badPath = (p) => !isText(p) || p.startsWith("/") || p.split(/[\\/]/).includes("..");
 
 function currentBranch(cwd) {
   return git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout;
@@ -78,9 +91,7 @@ function forbidBase(base, ...branches) {
 function stageAndCommit(cwd, key, paths, message) {
   if (currentBranch(cwd) !== key) out({ ok: false, code: "wrong_branch", expected: key, actual: currentBranch(cwd) });
   if (Array.isArray(paths) && paths.length > 0) {
-    if (paths.some((p) => typeof p !== "string" || p === "" || p.startsWith("/") || p.split(/[\\/]/).includes(".."))) {
-      out({ ok: false, code: "bad_paths" });
-    }
+    if (paths.some(badPath)) out({ ok: false, code: "bad_paths" });
     git(cwd, ["add", "--", ...paths]);
   }
   const staged = git(cwd, ["diff", "--cached", "--name-only"]).stdout;
@@ -157,18 +168,8 @@ function modeSubtask({ workspace, key, parentKey, base, paths, message }) {
   out({ ok: true, mode: "subtask", committed, already_merged: false, merged: true, branch: parentKey, head: head(workspace) });
 }
 
-function modeMerge({ workspace, key, base = "main", remote = "origin", push = true }) {
-  // An in-place run (placement "primary") leaves the checkout on <key>: that
-  // clean checkout switches to <base> first; any other branch blocks.
-  const onKey = currentBranch(workspace) === key;
-  if (!onKey && currentBranch(workspace) !== base) out({ ok: false, code: "not_on_base", expected: base, actual: currentBranch(workspace) });
-  const dirty = git(workspace, ["status", "--porcelain"]).stdout;
-  if (dirty !== "") out({ ok: false, code: "dirty_base_checkout", sample: dirty.split("\n").slice(0, 5) });
-  if (onKey) {
-    const checkout = git(workspace, ["checkout", base], { allowFail: true });
-    if (!checkout.ok) out({ ok: false, code: "base_checkout_failed", detail: checkout.stderr.slice(0, 400) });
-  }
-
+// The checked-out base catches up with its remote, fast-forward only.
+function syncBase(workspace, base, remote) {
   const remotes = git(workspace, ["remote"]).stdout.split("\n");
   const hasRemote = remotes.includes(remote);
   let synced = false;
@@ -192,6 +193,22 @@ function modeMerge({ workspace, key, base = "main", remote = "origin", push = tr
       out({ ok: false, code: "transport_failure", detail: probe.stderr.slice(0, 400) });
     }
   }
+  return { hasRemote, synced };
+}
+
+function modeMerge({ workspace, key, base = "main", remote = "origin", push = true }) {
+  // An in-place run (placement "primary") leaves the checkout on <key>: that
+  // clean checkout switches to <base> first; any other branch blocks.
+  const onKey = currentBranch(workspace) === key;
+  if (!onKey && currentBranch(workspace) !== base) out({ ok: false, code: "not_on_base", expected: base, actual: currentBranch(workspace) });
+  const dirty = git(workspace, ["status", "--porcelain"]).stdout;
+  if (dirty !== "") out({ ok: false, code: "dirty_base_checkout", sample: dirty.split("\n").slice(0, 5) });
+  if (onKey) {
+    const checkout = git(workspace, ["checkout", base], { allowFail: true });
+    if (!checkout.ok) out({ ok: false, code: "base_checkout_failed", detail: checkout.stderr.slice(0, 400) });
+  }
+
+  const { hasRemote, synced } = syncBase(workspace, base, remote);
 
   const merge = mergeNoFf(workspace, key, `Merge ${key} into ${base}`);
   if (merge.conflict) out({ ok: false, code: "merge_conflict", conflict_files: merge.conflict_files, branch: currentBranch(workspace) });
@@ -238,6 +255,55 @@ function modePush({ workspace, key, base, remote = "origin", toplevel, removeWor
   out({ ok: true, mode: "push", pushed: true, branch: key, worktree_removed: worktreeRemoved, warnings });
 }
 
+function modeDocuments({ workspace, source, base = "main", delivery = "merge_push", remote = "origin", push = true }) {
+  if (!isText(source) || !["merge_push", "branch"].includes(delivery)) out({ ok: false, code: "bad_args" });
+  const keys = existsSync(join(source, DOCUMENTS)) ? readdirSync(join(source, DOCUMENTS)).filter((name) => name.endsWith(".md")).map((name) => name.slice(0, -3)).sort((a, b) => a.localeCompare(b, "en", { numeric: true })) : [];
+  if (keys.length === 0) out({ ok: false, code: "nothing_to_archive" });
+  const onBase = delivery === "merge_push";
+  const ref = `refs/heads/${DOCUMENTS_BRANCH}`;
+  let hasRemote = false;
+  let parent;
+  if (onBase) {
+    if (currentBranch(workspace) !== base) out({ ok: false, code: "not_on_base", expected: base, actual: currentBranch(workspace) });
+    ({ hasRemote } = syncBase(workspace, base, remote));
+    parent = head(workspace);
+  } else {
+    if (git(workspace, ["worktree", "list", "--porcelain"]).stdout.split("\n").includes(`branch ${ref}`)) out({ ok: false, code: "documents_branch_checked_out", branch: DOCUMENTS_BRANCH });
+    const baseHead = git(workspace, ["rev-parse", `refs/heads/${base}`]).stdout;
+    const existing = git(workspace, ["rev-parse", "--verify", "--quiet", ref], { allowFail: true });
+    parent = existing.ok && !isAncestor(workspace, existing.stdout, baseHead) ? existing.stdout : baseHead;
+  }
+
+  const scratch = mkdtempSync(join(tmpdir(), "dt-documents-"));
+  let commit = null;
+  let added;
+  try {
+    const env = { ...process.env, GIT_INDEX_FILE: join(scratch, "index") };
+    const gitDir = git(workspace, ["rev-parse", "--absolute-git-dir"]).stdout;
+    git(workspace, ["read-tree", parent], { env });
+    added = git(source, [`--git-dir=${gitDir}`, `--work-tree=${source}`, "add", "--", DOCUMENTS], { env, allowFail: true });
+    const tree = added.ok ? git(workspace, ["write-tree"], { env }).stdout : null;
+    if (added.ok && tree !== git(workspace, ["rev-parse", `${parent}^{tree}`]).stdout) commit = git(workspace, ["commit-tree", tree, "-p", parent, "-m", `PRD завершённых задач (${keys.length})\n\n${keys.join(", ")}\n`]).stdout;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+
+  if (!added.ok) out({ ok: false, code: "documents_add_failed", detail: added.stderr.slice(0, 400) });
+  const branch = onBase ? base : DOCUMENTS_BRANCH;
+  if (commit === null) out({ ok: true, mode: "documents", committed: false, pushed: false, branch, head: parent });
+  if (!onBase) {
+    git(workspace, ["update-ref", ref, commit]);
+    out({ ok: true, mode: "documents", committed: true, pushed: false, branch, head: commit });
+  }
+  const ff = git(workspace, ["merge", "--ff-only", commit], { allowFail: true });
+  if (!ff.ok) out({ ok: false, code: "documents_ff_failed", detail: ff.stderr.slice(0, 400) });
+  if (push && hasRemote) {
+    const pushRes = git(workspace, ["push", remote, base], { allowFail: true });
+    if (!pushRes.ok) out({ ok: false, code: "push_rejected", committed: true, pushed: false, head: commit, detail: pushRes.stderr.slice(0, 400) });
+  }
+  out({ ok: true, mode: "documents", committed: true, pushed: push && hasRemote, branch, head: commit });
+}
+
 const USAGE = `deliver.mjs — one-call Git delivery for the project-manager role. Fail-closed:
 no force, no reset; the only recovery is merge --abort on a conflicted merge;
 commit and merge run --no-verify; \`base\` is never committed on or pushed as a
@@ -258,10 +324,17 @@ Arg: single JSON, one of:
  {mode:"push",    workspace, key, base?, remote?="origin", toplevel?, removeWorktree?=false}
    delivery branch: clean checkout of <key> required; push -u <remote> <key>;
    optionally remove the run-owned worktree (toplevel != workspace).
+ {mode:"documents", workspace, source, base?="main",
+  delivery?="merge_push"|"branch", remote?="origin", push?=true}
+   one commit of the files under <source>/docs/prd/, built aside from the checkout, whose
+   uncommitted work stays as it is. merge_push: workspace holds <base>; sync
+   (ff-only), commit, fast-forward, push. branch: the commit goes to the local
+   branch prd-archive for a human to merge. -> {committed, pushed, branch, head}
 Output: one JSON line. ok:false codes: bad_args|git_error|wrong_branch|base_forbidden|
 result_unreadable|subject_required|bad_paths|message_required|workspace_dirty|nothing_to_merge|merge_conflict|
 not_on_base|base_checkout_failed|dirty_base_checkout|base_ff_failed|base_diverged|
 malformed_ls_remote|transport_failure|remote_missing|push_rejected|ancestor_check_failed|
+nothing_to_archive|documents_branch_checked_out|documents_add_failed|documents_ff_failed|
 deliver_error.
 `;
 
@@ -277,12 +350,13 @@ function main() {
     out({ ok: false, code: "bad_args" });
   }
   const { mode, workspace, key } = args ?? {};
-  if (!["commit", "subtask", "merge", "push"].includes(mode) || typeof workspace !== "string" || workspace === "" || typeof key !== "string" || key === "") {
+  if (!["commit", "subtask", "merge", "push", "documents"].includes(mode) || !isText(workspace) || (mode !== "documents" && !isText(key))) {
     out({ ok: false, code: "bad_args" });
   }
   if (mode === "commit") modeCommit(args);
   if (mode === "subtask") modeSubtask(args);
   if (mode === "merge") modeMerge(args);
+  if (mode === "documents") modeDocuments(args);
   modePush(args);
 }
 

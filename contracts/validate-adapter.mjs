@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { DELIVERY_MODES } from "./validate-profile.mjs";
 
 export const REQUIRED_OPERATIONS = ["resolve", "publish", "prd", "create", "attach", "comment", "close"];
-export const OPTIONAL_OPERATIONS = ["time"];
+export const OPTIONAL_OPERATIONS = ["time", "archive"];
 export const STAGES = ["backlog", "prd", "dev", "review", "done", "cancelled", "unknown"];
 export const KINDS = ["ordinary", "parent", "child"];
 export const MARKERS = ["development_done", "review_done"];

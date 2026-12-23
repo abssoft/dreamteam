@@ -1,0 +1,9 @@
+# Archive — `архив`
+
+Loaded on `архив` (alias `archive`). Project-wide: no target of its own, no roles, no AI mark, no journal, no Follow-up block. It moves the finished items' documents into the repository under `docs/prd/`; the command is itself the human decision to commit them. The mode exists only when the manifest declares the operation `archive` — otherwise one line says the tracker keeps its own history, and the run stops.
+
+1. `<manifest.command> archive '{"workspace":"<run_dir>/archive"}'` → `copied` (the finished items now under `<run_dir>/archive/docs/prd/`), `removed` (items the base already held, gone from the tracker's own store), `malformed` (files the human must fix). Empty `copied` → report `removed`, or «переносить нечего», and stop.
+2. One deliver call: `{"mode":"documents","workspace":"<checkout>","source":"<run_dir>/archive","base":"<policy.base>","delivery":"<policy.delivery>"}` — `<checkout>` is the one holding the base, `branches.<base>.checked_out_at` from a read-only prepare-worktree; under `branch` the primary checkout serves whatever it stands on. Uncommitted work there stays as it is. Any `ok: false` → blocker with its code, nothing repaired; the items are still in the tracker's store. `push_rejected` alone leaves the commit on the local base: name it.
+3. Under `merge_push`, after `ok: true`: `<manifest.command> archive '{"workspace":null}'` → `removed` must name every key of `copied`; a key that stayed is one warning line. Under `branch` the commit waits on the local branch `prd-archive`, and the items stay in the store until a human merges it into the base: the next `архив` or `сливай` removes them.
+
+Report the count and keys moved, the branch, and whether it was pushed. End with the §13 whole-session «Затрачено» call like any run without launches.

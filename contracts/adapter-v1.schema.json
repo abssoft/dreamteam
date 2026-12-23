@@ -16,8 +16,8 @@
         "command": { "type": "string", "minLength": 1, "description": "Shell prefix of the adapter; the role appends `<operation> '<json>'`." },
         "operations": {
           "type": "array", "uniqueItems": true,
-          "items": { "type": "string", "enum": ["resolve", "publish", "prd", "create", "attach", "comment", "close", "time"] },
-          "description": "resolve, publish, prd, create, attach, comment and close are required; time is optional."
+          "items": { "type": "string", "enum": ["resolve", "publish", "prd", "create", "attach", "comment", "close", "time", "archive"] },
+          "description": "resolve, publish, prd, create, attach, comment and close are required; time and archive are optional."
         },
         "defaults": {
           "type": "object", "additionalProperties": false,
@@ -81,7 +81,8 @@
       "create": { "input": { "title": "", "description": "absolute path of the body or null", "parent": "parent key or null", "fields": "adapter-owned creation fields", "size": "XS…XXL, optional — the adapter records it as the item's size" }, "output": { "ok": true, "key": "", "id": "string | null", "url": "string | null" }, "errors": "create_uncertain, nested_subtask, parent_not_found" },
       "attach": { "input": { "key": "", "files": ["absolute paths"], "replace": "boolean, default true" }, "output": { "ok": true, "items": [{ "path": "", "name": "", "attached": "boolean", "code": "string when not attached" }] } },
       "close": { "input": { "key": "", "comment": "absolute path or null" }, "output": { "ok": true, "fields": [{ "name": "", "value": "", "done": "boolean" }], "pending": [] }, "description": "The merged child is finalized: every closing field the tracker needs." },
-      "time": { "input": { "key": "", "stage": "prd | developer | reviewer", "runtime": "codex | claude", "session_id": "", "root_agent_ref": "string or null" }, "output": { "ok": true, "created": 0, "duplicates": 0, "failed": 0 } }
+      "time": { "input": { "key": "", "stage": "prd | developer | reviewer", "runtime": "codex | claude", "session_id": "", "root_agent_ref": "string or null" }, "output": { "ok": true, "created": 0, "duplicates": 0, "failed": 0 } },
+      "archive": { "input": { "key": "limit the copy to this item and its children, optional", "workspace": "absolute directory the documents are copied into under docs/prd/, or null to copy nothing" }, "output": { "ok": true, "copied": ["keys"], "removed": ["keys"], "malformed": ["text"] }, "description": "For a tracker whose store is outside git. Finished items only, a child with its finished parent. An item the base branch already holds under docs/prd/ byte for byte leaves the store (`removed`); the others are copied for the role to commit (`copied`). Reads keep finding an archived item." }
     }
   },
   "$ref": "#/$defs/manifest"
