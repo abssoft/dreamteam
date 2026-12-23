@@ -8,13 +8,18 @@
 // <root>/<KEY>.attachments/. Keys are <PREFIX>-<N>, the file name is the key.
 // Every write takes the directory lock and lands by rename, so parallel
 // sessions neither lose an update nor get the same new key.
-//   node adapter.mjs --root <dir> [--prefix <PREFIX>] <operation> '<json>'
+// With --repo the finished items live in git: `archive` copies them into
+// <workspace>/docs/prd/ for the role to commit and deletes a local item only
+// when the base branch holds the same bytes. Every read sees both places, the
+// local file first; a write to an archived item brings it back to <root>.
+//   node adapter.mjs --root <dir> [--prefix <PREFIX>] [--repo <primary checkout> --base <branch>] <operation> '<json>'
 // Operations and shapes: contracts/adapter-v1.schema.json; `list` (outside the
 // contract) feeds the dispatcher's `бэклог` mode. One JSON line out; exit 0 on
 // ok:true, exit 1 on ok:false (nothing changed).
 
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const STAGES = ["backlog", "prd", "dev", "review", "done", "cancelled"];
@@ -25,6 +30,7 @@ const FIELDS = ["title", "stage", "parent", "size", "ai", "created"];
 const SEPARATOR = "____________";
 const REQUIRED_SUBSECTIONS = ["Краткое описание доработки", "Что дорабатываем", "Что НЕ дорабатываем", "Критерии приемки доработки"];
 const EVENT_STAGE = { dev_started: () => "dev", development_done: () => "review", review_done: (item) => (item.fields.parent ? "review" : "done") };
+const ARCHIVE = "docs/prd";
 const LOCK_WAIT_MS = 10_000;
 const LOCK_STALE_MS = 60_000;
 
@@ -104,29 +110,48 @@ function renderItem(item) {
   return `---\n${lines.join("\n")}\n---\n\n${item.description ? `${item.description}\n` : ""}${comments}`;
 }
 
-const itemPath = (root, key) => join(root, `${key}.md`);
+// The archive of finished items: the primary checkout's docs/prd/, set by --repo.
+let repo = null;
+let base = null;
+const archiveDir = () => (repo ? join(repo, ARCHIVE) : null);
+const itemPath = (dir, key) => join(dir, `${key}.md`);
+const attachmentsPath = (dir, key) => join(dir, `${key}.attachments`);
+// The directory that holds the item: the tracker's own, else the archive.
+function homeOf(root, key) {
+  if (!isText(key) || !KEY.test(key)) return null;
+  return [root, archiveDir()].find((dir) => dir && existsSync(itemPath(dir, key))) ?? null;
+}
 function loadItem(root, key) {
-  if (!isText(key) || !KEY.test(key) || !existsSync(itemPath(root, key))) return null;
+  const home = homeOf(root, key);
+  if (!home) return null;
   try {
-    return parseItem(key, readFileSync(itemPath(root, key), "utf8"));
+    return parseItem(key, readFileSync(itemPath(home, key), "utf8"));
   } catch (error) {
     return refuse("item_malformed", `${key}.md: ${error.message}`);
   }
 }
+// Before a write: an archived item returns to the tracker with its attachments.
+function reopen(root, key) {
+  const home = homeOf(root, key);
+  if (!home || home === root) return;
+  const attachments = attachmentsPath(home, key);
+  if (existsSync(attachments)) cpSync(attachments, attachmentsPath(root, key), { recursive: true });
+  copyFileSync(itemPath(home, key), itemPath(root, key));
+}
 function saveItem(root, item) {
+  reopen(root, item.key);
   const path = itemPath(root, item.key);
   const temp = join(root, `.${item.key}.${process.pid}.tmp`);
   writeFileSync(temp, renderItem(item));
   renameSync(temp, path);
 }
-// Every well-formed item, and the names of the files that are not.
+const keysIn = (dir) => (dir && existsSync(dir) ? readdirSync(dir).map((name) => name.match(/^(.+)\.md$/)?.[1]).filter((key) => key && KEY.test(key)) : []);
+// Every well-formed item of both places, and the names of the files that are not.
 function scanItems(root) {
   const items = [];
   const malformed = [];
-  for (const name of readdirSync(root)) {
-    const key = name.match(/^(.+)\.md$/)?.[1];
-    if (!key || !KEY.test(key)) continue;
-    try { items.push(parseItem(key, readFileSync(join(root, name), "utf8"))); } catch (error) { malformed.push(`${name}: ${error.message}`); }
+  for (const key of new Set([...keysIn(root), ...keysIn(archiveDir())])) {
+    try { items.push(parseItem(key, readFileSync(itemPath(homeOf(root, key), key), "utf8"))); } catch (error) { malformed.push(`${key}.md: ${error.message}`); }
   }
   items.sort((a, b) => keyNumber(a.key) - keyNumber(b.key));
   return { items, malformed };
@@ -216,7 +241,7 @@ function resolveOp(root, input) {
     files.comments = join(input.dir, "comments.md");
     writeFileSync(files.comments, target.comments.map((comment) => `### ${comment.at}\n\n${comment.text}\n`).join("\n"));
   }
-  const attachmentsDir = join(root, `${target.key}.attachments`);
+  const attachmentsDir = attachmentsPath(homeOf(root, target.key), target.key);
   const media = input.attachments === true && existsSync(attachmentsDir)
     ? readdirSync(attachmentsDir).sort().map((name) => ({ path: join(attachmentsDir, name), name }))
     : [];
@@ -310,8 +335,10 @@ function createOp(root, input, prefix) {
     }
     const usePrefix = parent ? parent.key.match(KEY)[1] : prefix;
     if (!isText(usePrefix)) refuse("bad_args", "--prefix is required for a standalone item");
-    // Malformed files still hold their numbers.
-    const last = readdirSync(root).map((name) => name.match(/^(.+)\.md$/)?.[1]).filter((key) => key && key.startsWith(`${usePrefix}-`) && KEY.test(key))
+    // Malformed files still hold their numbers, and so do the items archived on
+    // the base while the primary checkout stands on an older branch.
+    const last = [...keysIn(root), ...keysIn(archiveDir()), ...baseRefs().flatMap((ref) => [...archivedBlobs(ref).keys()].map((path) => basename(path, ".md")))]
+      .filter((key) => KEY.test(key) && key.startsWith(`${usePrefix}-`))
       .map(keyNumber).reduce((max, n) => Math.max(max, n), 0);
     const fields = { title: input.title.trim(), stage: "backlog", parent: parent?.key ?? null, size: input.size ?? null, created: stamp().slice(0, 10) };
     const item = { key: `${usePrefix}-${last + 1}`, fields, order: [], description, comments: [] };
@@ -323,7 +350,8 @@ function createOp(root, input, prefix) {
 function attachOp(root, input) {
   const item = loadItem(root, input.key) ?? refuse("item_not_found", String(input.key ?? ""));
   if (!Array.isArray(input.files) || !input.files.every((path) => isText(path) && isAbsolute(path))) refuse("bad_args", "files: list of absolute paths expected");
-  const dir = join(root, `${item.key}.attachments`);
+  withLock(root, () => reopen(root, item.key));
+  const dir = attachmentsPath(root, item.key);
   mkdirSync(dir, { recursive: true });
   const items = input.files.map((path) => {
     const name = basename(path);
@@ -346,6 +374,67 @@ function closeOp(root, input) {
   });
 }
 
+// --- archive -----------------------------------------------------------------
+
+const git = (args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+function baseRefs() {
+  if (!repo || !isText(base)) return [];
+  return [`refs/heads/${base}`, `refs/remotes/origin/${base}`].filter((ref) => {
+    try { git(["rev-parse", "--verify", "--quiet", ref]); return true; } catch { return false; }
+  });
+}
+// path → blob of every archived file the ref holds.
+const archivedBlobs = (ref) => new Map(git(["ls-tree", "-r", "-z", ref, "--", `${ARCHIVE}/`]).split("\0").filter(Boolean)
+  .map((line) => { const [meta, path] = line.split("\t"); return [path, meta.split(" ")[2]]; }));
+
+// The item's files as archive paths: its Markdown and every attachment.
+function filesOf(dir, key) {
+  const attachments = attachmentsPath(dir, key);
+  const names = existsSync(attachments)
+    ? readdirSync(attachments, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath ?? entry.path, entry.name))
+    : [];
+  return [itemPath(dir, key), ...names].map((path) => ({ path, archived: `${ARCHIVE}/${relative(dir, path).split(sep).join("/")}` }));
+}
+
+// Moves finished items into git in two steps around the role's commit: an item
+// the local base already holds byte for byte leaves the tracker; the others are
+// copied into <workspace>/docs/prd/. A child goes with its parent.
+function archiveOp(root, input) {
+  if (!repo || !isText(base)) refuse("bad_args", "--repo and --base are required");
+  if (input.workspace != null && !(isText(input.workspace) && isAbsolute(input.workspace))) refuse("bad_args", "workspace: absolute path or null expected");
+  if (isText(input.key) && !homeOf(root, input.key)) refuse("item_not_found", input.key);
+  return withLock(root, () => {
+    const { items, malformed } = scanItems(root);
+    const byKey = new Map(items.map((item) => [item.key, item]));
+    const settled = items.filter((item) => {
+      const parent = byKey.get(item.fields.parent);
+      return existsSync(itemPath(root, item.key)) && finished(item) && (!parent || finished(parent));
+    });
+    const local = baseRefs().find((ref) => ref.startsWith("refs/heads/"));
+    const blobs = local ? archivedBlobs(local) : new Map();
+    const removed = [];
+    const copied = [];
+    for (const item of settled) {
+      const files = filesOf(root, item.key);
+      // The primary must show the item too, or it would vanish from the reads.
+      const kept = existsSync(itemPath(archiveDir(), item.key))
+        && files.every(({ path, archived }) => blobs.has(archived) && git(["hash-object", "--path", archived, path]).trim() === blobs.get(archived));
+      if (kept) {
+        rmSync(itemPath(root, item.key));
+        rmSync(attachmentsPath(root, item.key), { recursive: true, force: true });
+        removed.push(item.key);
+      } else if (input.workspace != null && (!isText(input.key) || item.key === input.key || item.fields.parent === input.key)) {
+        for (const { path, archived } of files) {
+          mkdirSync(dirname(join(input.workspace, archived)), { recursive: true });
+          copyFileSync(path, join(input.workspace, archived));
+        }
+        copied.push(item.key);
+      }
+    }
+    return { ok: true, copied, removed, malformed };
+  });
+}
+
 // Outside the contract: the dispatcher's `бэклог` mode.
 function listOp(root) {
   const { items, malformed } = scanItems(root);
@@ -356,7 +445,7 @@ function listOp(root) {
   };
 }
 
-const OPERATIONS = { resolve: resolveOp, publish: publishOp, comment: commentOp, prd: prdOp, create: createOp, attach: attachOp, close: closeOp, list: listOp };
+const OPERATIONS = { resolve: resolveOp, publish: publishOp, comment: commentOp, prd: prdOp, create: createOp, attach: attachOp, close: closeOp, archive: archiveOp, list: listOp };
 
 function main() {
   const args = process.argv.slice(2);
@@ -367,11 +456,13 @@ function main() {
     const flag = args.shift();
     if (flag === "--root") root = args.shift();
     else if (flag === "--prefix") prefix = args.shift();
+    else if (flag === "--repo") repo = args.shift();
+    else if (flag === "--base") base = args.shift();
     else { out({ ok: false, code: "bad_args", detail: `unknown flag ${flag}` }); process.exit(1); }
   }
   const [operation, json] = args;
   if (!isText(root) || !isAbsolute(root) || !OPERATIONS[operation]) {
-    out({ ok: false, code: isText(operation) && !OPERATIONS[operation] ? "unknown_operation" : "bad_args", detail: "usage: adapter.mjs --root <dir> [--prefix <PREFIX>] <resolve|publish|comment|prd|create|attach|close|list> '<json>'" });
+    out({ ok: false, code: isText(operation) && !OPERATIONS[operation] ? "unknown_operation" : "bad_args", detail: "usage: adapter.mjs --root <dir> [--prefix <PREFIX>] [--repo <primary checkout> --base <branch>] <resolve|publish|comment|prd|create|attach|close|archive|list> '<json>'" });
     process.exit(1);
   }
   let input;

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // One-call startup probe of the `tracker` dispatcher — the file tracker that
-// keeps the items in the primary checkout's `.dreamteam/tasks/`, outside git:
+// keeps the items in the primary checkout's `.dreamteam/tasks/`, outside git,
+// and the finished ones in the repository's `docs/prd/`:
 // the tracker half (the key prefix from the project's `.env`, the git-ignore
 // gate of `.dreamteam/`, the adapter manifest) merged with DreamTeam's half
 // (skills/project-manager/scripts/bootstrap.mjs: run_dir, scripts, profile,
@@ -102,8 +103,8 @@ function main() {
       contract_version: 1,
       kind: KIND,
       label: LABEL,
-      command: `node "${join(scriptsDir, "adapter.mjs")}" --root "${storeRoot}"${prefix && PREFIX.test(prefix) ? ` --prefix "${prefix}"` : ""}`,
-      operations: ["resolve", "publish", "prd", "create", "attach", "comment", "close"],
+      command: `node "${join(scriptsDir, "adapter.mjs")}" --root "${storeRoot}"${prefix && PREFIX.test(prefix) ? ` --prefix "${prefix}"` : ""}${dt.policy?.base ? ` --repo "${primary}" --base "${dt.policy.base}"` : ""}`,
+      operations: ["resolve", "publish", "prd", "create", "attach", "comment", "close", ...(dt.policy?.base ? ["archive"] : [])],
       modes: MODES,
       help: HELP,
     }, null, 2)}\n`);
