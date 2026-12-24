@@ -45,7 +45,7 @@ Run the steps in order; any failed gate stops fail-closed (§12).
 1. Help? Print the block, stop.
 2. §1 Preflight — the bootstrap line is already in context: apply its gates; validate the manifest. Documentation and the dispatcher's own modes never reach this step.
 3. Explicit creation, a keyless `PRD`, or a submitted plan → §9: a development mode creates the item first and continues on it; PRD interviews first and creates the item for the document.
-4. Resolve the exact target shape with one adapter `resolve` call (§3); a keyless `PRD` has no target yet.
+4. Resolve the exact target shape with one adapter `resolve` call (§3); a keyless `PRD` has no target yet; `стейдж`, `приберись` and `архив` name no item and skip this step and §3.
 5. Dispatch the mode (§4): summary → route and stop; `запрос` → route and stop; `PRD` → `routes/spec.md` and stop; development → `routes/develop.md`; `сливай`/`пуш` → §11.
 6. Development/Review: prepare the canonical worktree (§5). Build fresh repository evidence (§6.1). `PRD` needs none of it: `routes/spec.md` owns its in-process invocation and persistence.
 7. Construct and locally validate one sanitized Assignment v1 (§6.2); launch the mapped role (§6.3); await exactly one terminal Result v1; note the launch identity (§6.4).

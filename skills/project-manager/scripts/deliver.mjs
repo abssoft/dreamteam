@@ -45,7 +45,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { stopLsd } from "./lib/lsd.mjs";
 
 function out(value) {
@@ -55,6 +55,7 @@ function out(value) {
 
 const DOCUMENTS = "docs/prd";
 const DOCUMENTS_BRANCH = "prd-archive";
+const DOCUMENTS_SUBJECT = "PRD завершённых задач";
 
 function git(cwd, args, { allowFail = false, env = process.env } = {}) {
   try {
@@ -255,10 +256,30 @@ function modePush({ workspace, key, base, remote = "origin", toplevel, removeWor
   out({ ok: true, mode: "push", pushed: true, branch: key, worktree_removed: worktreeRemoved, warnings });
 }
 
+// An archive commit whose push was rejected stays on the local base. It goes out
+// only when the unpushed commits are all archive commits.
+function pushLeftover(workspace, base, remote) {
+  if (!syncBase(workspace, base, remote).hasRemote) return;
+  const tracking = `refs/remotes/${remote}/${base}`;
+  if (!git(workspace, ["rev-parse", "--verify", "--quiet", tracking], { allowFail: true }).ok) return;
+  const range = `${tracking}..HEAD`;
+  const subjects = git(workspace, ["log", "--format=%s", range]).stdout.split("\n").filter(Boolean);
+  if (subjects.length === 0 || !subjects.every((subject) => subject.startsWith(DOCUMENTS_SUBJECT))) return;
+  if (git(workspace, ["rev-list", "--merges", range]).stdout !== "") return;
+  if (git(workspace, ["log", "--format=", "--name-only", range]).stdout.split("\n").some((path) => path !== "" && !path.startsWith(`${DOCUMENTS}/`))) return;
+  const commit = head(workspace);
+  const pushRes = git(workspace, ["push", remote, base], { allowFail: true });
+  if (!pushRes.ok) out({ ok: false, code: "push_rejected", committed: true, pushed: false, head: commit, detail: pushRes.stderr.slice(0, 400) });
+  out({ ok: true, mode: "documents", committed: false, pushed: true, branch: base, head: commit });
+}
+
 function modeDocuments({ workspace, source, base = "main", delivery = "merge_push", remote = "origin", push = true }) {
   if (!isText(source) || !["merge_push", "branch"].includes(delivery)) out({ ok: false, code: "bad_args" });
   const keys = existsSync(join(source, DOCUMENTS)) ? readdirSync(join(source, DOCUMENTS)).filter((name) => name.endsWith(".md")).map((name) => name.slice(0, -3)).sort((a, b) => a.localeCompare(b, "en", { numeric: true })) : [];
-  if (keys.length === 0) out({ ok: false, code: "nothing_to_archive" });
+  if (keys.length === 0) {
+    if (delivery === "merge_push" && push && currentBranch(workspace) === base) pushLeftover(workspace, base, remote);
+    out({ ok: false, code: "nothing_to_archive" });
+  }
   const onBase = delivery === "merge_push";
   const ref = `refs/heads/${DOCUMENTS_BRANCH}`;
   let hasRemote = false;
@@ -281,9 +302,12 @@ function modeDocuments({ workspace, source, base = "main", delivery = "merge_pus
     const env = { ...process.env, GIT_INDEX_FILE: join(scratch, "index") };
     const gitDir = git(workspace, ["rev-parse", "--absolute-git-dir"]).stdout;
     git(workspace, ["read-tree", parent], { env });
-    added = git(source, [`--git-dir=${gitDir}`, `--work-tree=${source}`, "add", "--", DOCUMENTS], { env, allowFail: true });
+    // File by file: adding the directory would stage every document the source lacks as deleted.
+    const files = readdirSync(join(source, DOCUMENTS), { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile())
+      .map((entry) => relative(source, join(entry.parentPath ?? entry.path, entry.name)));
+    added = git(source, ["--literal-pathspecs", `--git-dir=${gitDir}`, `--work-tree=${source}`, "add", "--", ...files], { env, allowFail: true });
     const tree = added.ok ? git(workspace, ["write-tree"], { env }).stdout : null;
-    if (added.ok && tree !== git(workspace, ["rev-parse", `${parent}^{tree}`]).stdout) commit = git(workspace, ["commit-tree", tree, "-p", parent, "-m", `PRD завершённых задач (${keys.length})\n\n${keys.join(", ")}\n`]).stdout;
+    if (added.ok && tree !== git(workspace, ["rev-parse", `${parent}^{tree}`]).stdout) commit = git(workspace, ["commit-tree", tree, "-p", parent, "-m", `${DOCUMENTS_SUBJECT} (${keys.length})\n\n${keys.join(", ")}\n`]).stdout;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -329,7 +353,9 @@ Arg: single JSON, one of:
    one commit of the files under <source>/docs/prd/, built aside from the checkout, whose
    uncommitted work stays as it is. merge_push: workspace holds <base>; sync
    (ff-only), commit, fast-forward, push. branch: the commit goes to the local
-   branch prd-archive for a human to merge. -> {committed, pushed, branch, head}
+   branch prd-archive for a human to merge. An empty source under merge_push
+   pushes the archive commits a rejected push left on <base>.
+   -> {committed, pushed, branch, head}
 Output: one JSON line. ok:false codes: bad_args|git_error|wrong_branch|base_forbidden|
 result_unreadable|subject_required|bad_paths|message_required|workspace_dirty|nothing_to_merge|merge_conflict|
 not_on_base|base_checkout_failed|dirty_base_checkout|base_ff_failed|base_diverged|
