@@ -10,7 +10,7 @@
 // sessions neither lose an update nor get the same new key.
 // With --repo the finished items live in git: `archive` copies them into
 // <workspace>/docs/prd/ for the role to commit and deletes a local item only
-// when the base branch holds the same bytes. Every read sees both places, the
+// when the base branch and the primary hold the same bytes. Reads see both, the
 // local file first; a write to an archived item brings it back to <root>.
 //   node adapter.mjs --root <dir> [--prefix <PREFIX>] [--repo <primary checkout> --base <branch>] <operation> '<json>'
 // Operations and shapes: contracts/adapter-v1.schema.json; `list` (outside the
@@ -348,19 +348,21 @@ function createOp(root, input, prefix) {
 }
 
 function attachOp(root, input) {
-  const item = loadItem(root, input.key) ?? refuse("item_not_found", String(input.key ?? ""));
   if (!Array.isArray(input.files) || !input.files.every((path) => isText(path) && isAbsolute(path))) refuse("bad_args", "files: list of absolute paths expected");
-  withLock(root, () => reopen(root, item.key));
-  const dir = attachmentsPath(root, item.key);
-  mkdirSync(dir, { recursive: true });
-  const items = input.files.map((path) => {
-    const name = basename(path);
-    if (!existsSync(path)) return { path, name, attached: false, code: "source_missing" };
-    if (existsSync(join(dir, name)) && input.replace === false) return { path, name, attached: false, code: "exists" };
-    copyFileSync(path, join(dir, name));
-    return { path, name, attached: true };
+  return withLock(root, () => {
+    const item = loadItem(root, input.key) ?? refuse("item_not_found", String(input.key ?? ""));
+    reopen(root, item.key);
+    const dir = attachmentsPath(root, item.key);
+    mkdirSync(dir, { recursive: true });
+    const items = input.files.map((path) => {
+      const name = basename(path);
+      if (!existsSync(path)) return { path, name, attached: false, code: "source_missing" };
+      if (existsSync(join(dir, name)) && input.replace === false) return { path, name, attached: false, code: "exists" };
+      copyFileSync(path, join(dir, name));
+      return { path, name, attached: true };
+    });
+    return { ok: true, items };
   });
-  return { ok: true, items };
 }
 
 function closeOp(root, input) {
@@ -412,27 +414,43 @@ function archiveOp(root, input) {
     });
     const local = baseRefs().find((ref) => ref.startsWith("refs/heads/"));
     const blobs = local ? archivedBlobs(local) : new Map();
-    const removed = [];
-    const copied = [];
+    const holds = (path, archived) => existsSync(path) && git(["hash-object", "--path", archived, path]).trim() === blobs.get(archived);
+    const leaving = [];
+    const copying = [];
     for (const item of settled) {
       const files = filesOf(root, item.key);
-      // The primary must show the item too, or it would vanish from the reads.
-      const kept = existsSync(itemPath(archiveDir(), item.key))
-        && files.every(({ path, archived }) => blobs.has(archived) && git(["hash-object", "--path", archived, path]).trim() === blobs.get(archived));
-      if (kept) {
-        rmSync(itemPath(root, item.key));
-        rmSync(attachmentsPath(root, item.key), { recursive: true, force: true });
-        removed.push(item.key);
-      } else if (input.workspace != null && (!isText(input.key) || item.key === input.key || item.fields.parent === input.key)) {
-        for (const { path, archived } of files) {
-          mkdirSync(dirname(join(input.workspace, archived)), { recursive: true });
-          copyFileSync(path, join(input.workspace, archived));
-        }
-        copied.push(item.key);
+      // The primary must show the same bytes too, or the reads would turn stale.
+      if (files.every(({ path, archived }) => holds(path, archived) && holds(join(repo, archived), archived))) leaving.push(item.key);
+      else if (input.workspace != null && (!isText(input.key) || item.key === input.key || item.fields.parent === input.key)) copying.push({ key: item.key, files });
+    }
+    const conflicts = copying.flatMap(({ files }) => files).filter(({ path, archived }) => uncommitted(input.workspace, path, archived)).map(({ archived }) => archived);
+    if (conflicts.length) refuse("workspace_conflict", conflicts);
+    for (const key of leaving) {
+      rmSync(itemPath(root, key));
+      rmSync(attachmentsPath(root, key), { recursive: true, force: true });
+    }
+    const paths = [];
+    for (const { files } of copying) {
+      for (const { path, archived } of files) {
+        mkdirSync(dirname(join(input.workspace, archived)), { recursive: true });
+        copyFileSync(path, join(input.workspace, archived));
+        paths.push(archived);
       }
     }
-    return { ok: true, copied, removed, malformed };
+    return { ok: true, copied: copying.map(({ key }) => key), paths, removed: leaving, malformed };
   });
+}
+
+// True when copying over the workspace file would lose uncommitted content. A
+// workspace outside git holds nothing to lose.
+function uncommitted(workspace, source, archived) {
+  const target = join(workspace, archived);
+  if (existsSync(target) && readFileSync(target).equals(readFileSync(source))) return false;
+  try {
+    return execFileSync("git", ["--literal-pathspecs", "status", "--porcelain", "--", archived], { cwd: workspace, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) !== "";
+  } catch {
+    return false;
+  }
 }
 
 // Outside the contract: the dispatcher's `бэклог` mode.

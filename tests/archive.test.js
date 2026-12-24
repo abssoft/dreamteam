@@ -45,10 +45,12 @@ test('a delivered item leaves the store only when the base holds it, stays reada
     const tree = join(root, 'tree');
     git(repo, ['worktree', 'add', '-q', '-b', 'PRJ-1', tree]);
     call('close', { key: 'PRJ-2' });
-    assert.deepEqual(call('archive', { key: 'PRJ-1', workspace: tree }), { ok: true, copied: [], removed: [], malformed: [] }, 'a finished child waits for its parent');
+    assert.deepEqual(call('archive', { key: 'PRJ-1', workspace: tree }), { ok: true, copied: [], paths: [], removed: [], malformed: [] }, 'a finished child waits for its parent');
     call('close', { key: 'PRJ-1' });
     call('close', { key: 'PRJ-3' });
-    assert.deepEqual(call('archive', { key: 'PRJ-1', workspace: tree }).copied, ['PRJ-1', 'PRJ-2'], 'the parent with its children, no other item');
+    const copy = call('archive', { key: 'PRJ-1', workspace: tree });
+    assert.deepEqual(copy.copied, ['PRJ-1', 'PRJ-2'], 'the parent with its children, no other item');
+    assert.deepEqual(copy.paths, ['docs/prd/PRJ-1.md', 'docs/prd/PRJ-1.attachments/shot.png', 'docs/prd/PRJ-2.md']);
     assert.equal(deliver({ mode: 'commit', workspace: tree, key: 'PRJ-1', base: 'main', paths: ['docs/prd'], message: 'PRJ-1 PRD' }).committed, true);
     assert.deepEqual(call('archive', { workspace: null }).removed, [], 'nothing goes before the merge');
     assert.equal(deliver({ mode: 'merge', workspace: repo, key: 'PRJ-1', base: 'main' }).pushed, true);
@@ -123,5 +125,53 @@ test('mode documents under delivery branch leaves the base alone and keeps the i
     assert.deepEqual(call('archive', { workspace: null }).removed, ['PRJ-1', 'PRJ-2']);
     git(repo, ['checkout', '-q', 'prd-archive']);
     assert.equal(deliver({ mode: 'documents', workspace: repo, source: join(root, 'a'), base: 'main', delivery: 'branch' }).code, 'documents_branch_checked_out');
+  });
+});
+
+test('a later archive keeps the documents the base already holds', async () => {
+  await withProject(({ root, repo, call }) => {
+    const archive = (name) => { call('archive', { workspace: join(root, name) }); deliver({ mode: 'documents', workspace: repo, source: join(root, name), base: 'main' }); call('archive', { workspace: null }); };
+    fs.writeFileSync(join(root, 'shot[1].png'), 'png');
+    call('create', { title: 'Первая' });
+    call('attach', { key: 'PRJ-1', files: [join(root, 'shot[1].png')] });
+    call('close', { key: 'PRJ-1' });
+    archive('a');
+    call('create', { title: 'Вторая' });
+    call('close', { key: 'PRJ-2' });
+    archive('b');
+    assert.equal(git(repo, ['ls-files', 'docs/prd']), 'docs/prd/PRJ-1.attachments/shot[1].png\ndocs/prd/PRJ-1.md\ndocs/prd/PRJ-2.md');
+  });
+});
+
+test('archive neither overwrites uncommitted documents nor drops an item the primary shows differently', async () => {
+  await withProject(({ root, repo, store, call }) => {
+    call('create', { title: 'Первая' });
+    call('close', { key: 'PRJ-1' });
+    call('archive', { workspace: join(root, 'a') });
+    deliver({ mode: 'documents', workspace: repo, source: join(root, 'a'), base: 'main' });
+    const document = join(repo, 'docs', 'prd', 'PRJ-1.md');
+    fs.writeFileSync(document, 'hand edit\n');
+    const refused = call('archive', { workspace: repo });
+    assert.deepEqual([refused.ok, refused.code], [false, 'workspace_conflict']);
+    assert.equal(fs.readFileSync(document, 'utf8'), 'hand edit\n');
+    assert.deepEqual(call('archive', { workspace: null }).removed, []);
+    assert.deepEqual(fs.readdirSync(store), ['PRJ-1.md']);
+  });
+});
+
+test('a rerun pushes the archive commit a rejected push left on the base', async () => {
+  await withProject(({ root, repo, bare, call }) => {
+    const hook = join(bare, 'hooks', 'pre-receive');
+    call('create', { title: 'Первая' });
+    call('close', { key: 'PRJ-1' });
+    call('archive', { workspace: join(root, 'a') });
+    fs.writeFileSync(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const rejected = deliver({ mode: 'documents', workspace: repo, source: join(root, 'a'), base: 'main' });
+    assert.equal(rejected.code, 'push_rejected');
+    fs.rmSync(hook);
+    assert.deepEqual(call('archive', { workspace: join(root, 'b') }).copied, []);
+    const retried = deliver({ mode: 'documents', workspace: repo, source: join(root, 'b'), base: 'main' });
+    assert.deepEqual([retried.ok, retried.pushed], [true, true], JSON.stringify(retried));
+    assert.equal(git(bare, ['rev-parse', 'main']), rejected.head);
   });
 });
