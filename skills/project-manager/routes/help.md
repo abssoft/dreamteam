@@ -6,7 +6,7 @@ Printed by the Help mode of `project-manager`: the fenced block below, with `$<l
 $<label> <KEY> — сводка задачи (read-only)
 $<label> <KEY> <вопрос или просьба> — запрос по контексту задачи
 $<label> [<KEY>] PRD [ультра] [идея, границы, решения] — интервью и документ в задаче
-$<label> <KEY> разработка|Ревью [просто] [подряд] [гейт] [ультра] [модель <alias/slug>]
+$<label> <KEY> разработка|Ревью [просто] [подряд] [гейт] [ультра] [модель <alias/slug> [усилие]]
 $<label> <KEY> сливай | пуш | разбей
 $<label> создай [под <PARENT_KEY>] [PRD|разработка [просто]] [текст задачи]
 $<label> стейдж [<KEY>|main] [стоп]
@@ -64,7 +64,9 @@ PRD идёт на модели сессии — для него запускай
 без размера — как XL), Ревью — по глубине изменения 1–5 из review-pack --check, исследование
 PRD — по размеру; ультра (только по слову в команде) — верхняя ступень усилия для разработки,
 ревью и исследования. Оверрайд на один прогон: модель <alias/slug> — одна модель на роли и
-исследование прогона.
+исследование прогона. В Codex алиасы astra/астра, sol/сол, terra/терра — самая новая модель
+линейки; следом можно указать усилие low|mid|high|xhigh|max|ultra (модель astra high) —
+недоступное модели заменяется ближайшим доступным.
 Настройки проекта — dreamteam.json в корне репозитория: base, delivery, returns, tracker,
 references.terminology, checks, worktree, stage.
 Требуются установленные роли DreamTeam: product-technologist, software-developer, qa-engineer,

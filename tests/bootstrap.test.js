@@ -43,7 +43,7 @@ const levels = (...efforts) => efforts.map((effort) => ({ effort }));
 const CACHE_MODELS = [
   { slug: 'gpt-6.1-sol', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh', 'max', 'ultra') },
   { slug: 'gpt-6.1-terra', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh', 'max', 'ultra') },
-  { slug: 'gpt-6.2-astra', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh', 'max', 'ultra') },
+  { slug: 'gpt-6.3-astra', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh', 'max', 'ultra') },
   { slug: 'gpt-5.5', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh') },
   { slug: 'gpt-6.2-sol', supported_reasoning_levels: levels('low', 'medium', 'high', 'xhigh', 'max', 'ultra') },
 ];
@@ -89,14 +89,14 @@ test('codex default runs developer rows on gpt-6.2-sol then astra by size, resea
     assert.equal(result.models.warning_reason, null);
     const ladder = ['medium', 'medium', 'high', 'xhigh', 'xhigh'];
     assert.deepEqual(DEVELOPER_ROWS.map((row) => result.models[row]), [
-      { model: 'gpt-6.2-sol', effort: 'medium' }, { model: 'gpt-6.2-sol', effort: 'high' }, { model: 'gpt-6.2-astra', effort: 'medium' }, { model: 'gpt-6.2-astra', effort: 'high' }, { model: 'gpt-6.2-astra', effort: 'xhigh' },
+      { model: 'gpt-6.2-sol', effort: 'medium' }, { model: 'gpt-6.2-sol', effort: 'high' }, { model: 'gpt-6.3-astra', effort: 'medium' }, { model: 'gpt-6.3-astra', effort: 'high' }, { model: 'gpt-6.3-astra', effort: 'xhigh' },
     ]);
     assert.deepEqual(RESEARCH_ROWS.map((row) => result.models[row]), ladder.map((effort) => ({ model: 'gpt-6.2-sol', effort })));
     assert.deepEqual(REVIEWER_ROWS.map((row) => result.models[row]), [
-      { model: 'gpt-6.1-terra', effort: 'medium' }, { model: 'gpt-6.1-terra', effort: 'high' }, { model: 'gpt-6.1-terra', effort: 'xhigh' }, { model: 'gpt-6.1-terra', effort: 'xhigh' }, { model: 'gpt-6.2-astra', effort: 'xhigh' },
+      { model: 'gpt-6.1-terra', effort: 'medium' }, { model: 'gpt-6.1-terra', effort: 'high' }, { model: 'gpt-6.1-terra', effort: 'xhigh' }, { model: 'gpt-6.1-terra', effort: 'xhigh' }, { model: 'gpt-6.3-astra', effort: 'xhigh' },
     ]);
-    assert.deepEqual(result.models.reviewer_ultra, { model: 'gpt-6.2-astra', effort: 'ultra' });
-    assert.deepEqual(result.spawn_args.developer_ultra, { fork_turns: 'none', model: 'gpt-6.2-astra', reasoning_effort: 'ultra' });
+    assert.deepEqual(result.models.reviewer_ultra, { model: 'gpt-6.3-astra', effort: 'ultra' });
+    assert.deepEqual(result.spawn_args.developer_ultra, { fork_turns: 'none', model: 'gpt-6.3-astra', reasoning_effort: 'ultra' });
     // An override clamps to the model's levels; a default missing from the cache inherits the session model.
     const clamped = probe({ runtime: 'codex', projectRoot: root, model: 'gpt-5.5', modelsCachePath: cache });
     assert.deepEqual([clamped.models.developer_ultra.effort, clamped.models.developer_m.effort], ['xhigh', 'medium']);
@@ -105,7 +105,35 @@ test('codex default runs developer rows on gpt-6.2-sol then astra by size, resea
     assert.deepEqual(inherited.spawn_args.developer_ultra, { fork_turns: 'none', reasoning_effort: 'ultra' });
     const unknown = probe({ runtime: 'codex', projectRoot: root, model: 'gpt-9-future', modelsCachePath: cache });
     assert.equal(unknown.models.warning_reason, 'override_not_in_models_cache');
-    assert.equal(probe({ runtime: 'codex', projectRoot: root, modelsCachePath: join(root, 'absent.json') }).models.reviewer_depth_5.model, 'gpt-6.2-astra');
+    assert.equal(probe({ runtime: 'codex', projectRoot: root, modelsCachePath: join(root, 'absent.json') }).models.reviewer_depth_5.model, 'gpt-6.3-astra');
+  });
+});
+
+test('codex override takes a family alias — the newest selectable model — and an effort clamped to its levels', async () => {
+  await withDir(async (root) => {
+    const cache = await writeCache(root, [
+      ...CACHE_MODELS,
+      { slug: 'gpt-6.10-astra', visibility: 'list', supported_reasoning_levels: levels('low', 'medium', 'high') },
+      { slug: 'gpt-7-terra', visibility: 'hide', supported_reasoning_levels: levels('low') },
+    ]);
+    const run = (model, modelsCachePath = cache) => probe({ runtime: 'codex', projectRoot: root, model, modelsCachePath }).models;
+    for (const [names, slug] of [[['astra', 'астра', 'Astra'], 'gpt-6.10-astra'], [['sol', 'сол', 'cол'], 'gpt-6.2-sol'], [['terra', 'терра'], 'gpt-6.1-terra']]) {
+      for (const name of names) {
+        const models = run(name);
+        assert.deepEqual([models.source, models.warning_reason], ['override', null]);
+        for (const row of ROWS) assert.equal(models[row].model, slug, name);
+      }
+    }
+    // Without an effort the rows keep their own ladder.
+    assert.deepEqual([run('sol').developer_xs.effort, run('sol').developer_ultra.effort], ['medium', 'ultra']);
+    for (const [value, effort] of [['sol low', 'low'], ['sol mid', 'medium'], ['сол xhigh', 'xhigh'], ['terra ultra', 'ultra'], ['astra ultra', 'high'], ['gpt-5.5 ultra', 'xhigh']]) {
+      const models = run(value);
+      for (const row of ROWS) assert.equal(models[row].effort, effort, value);
+    }
+    const spawn = probe({ runtime: 'codex', projectRoot: root, model: 'sol high', modelsCachePath: cache }).spawn_args;
+    assert.deepEqual(spawn.developer_xs, { fork_turns: 'none', model: 'gpt-6.2-sol', reasoning_effort: 'high' });
+    // No readable cache: the newest of the family in the launch table.
+    assert.deepEqual(run('astra high', join(root, 'absent.json')).developer_m, { model: 'gpt-6.3-astra', effort: 'high' });
   });
 });
 
