@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -187,6 +187,38 @@ test("the journals ride into a develop packet as files, the human's decisions as
         assert.equal(JSON.parse(await readFile(plain.json.path, "utf8")).accepted_decisions, undefined, "no decisions, no member");
         assert.deepEqual(run({ ...base, mode: "develop", journalPath: "journal.md" }).json, { ok: false, code: "bad_args", detail: ["journalPath must be an absolute path"] });
         assert.deepEqual(run({ ...base, mode: "develop", parentJournalPath: join(f.root, "absent.md") }).json, { ok: false, code: "bad_args", detail: ["parentJournalPath is not a readable file"] });
+    } finally {
+        await rm(f.root, { recursive: true, force: true });
+    }
+});
+
+test("the decision logs of earlier developers reach the next developer of the same key, never the reviewer", async () => {
+    const f = await fixture();
+    try {
+        const item = join(f.root, "workflow", "PRJ-7");
+        const parent = join(f.root, "workflow", "PRJ-1");
+        const [first, second, parentRun] = [join(item, "runs", "20261101-100000"), join(item, "runs", "20261102-100000"), join(parent, "runs", "20261103-100000")];
+        for (const dir of [first, second, parentRun]) await mkdir(dir, { recursive: true });
+        const parentJournal = join(parent, "journal.md");
+        await writeFile(parentJournal, "");
+        const oldest = join(second, "developer-decisions-develop-prj-7-maaaaaaa-aaaaaa.md");
+        const middle = join(first, "developer-decisions-develop-prj-7-mbbbbbbb-bbbbbb.md");
+        const newest = join(parentRun, "developer-decisions-develop-prj-7-mccccccc-cccccc.md");
+        for (const path of [oldest, middle, newest]) await writeFile(path, "- Тупик: X\n");
+        await writeFile(join(first, "developer-decisions-develop-prj-7-mddddddd-dddddd.md"), "");
+        await writeFile(join(first, "developer-decisions-develop-prj-70-maaaaaaa-aaaaaa.md"), "- чужая задача\n");
+        await writeFile(join(first, "developer-decisions-develop-prj-7-2-maaaaaaa-aaaaaa.md"), "- чужая задача\n");
+        await writeFile(join(f.root, "qa-result.json"), JSON.stringify(qaResult()));
+        const base = { runDir: second, key: "PRJ-7", title: "Title", baseRef: "master", validator: f.validator, files: { issue: f.issue }, parentJournalPath: parentJournal };
+
+        const develop = run({ ...base, mode: "develop" });
+        assert.equal(develop.code, 0, JSON.stringify(develop.json));
+        const logs = JSON.parse(await readFile(develop.json.path, "utf8")).source_materials.filter((m) => m.name === "decisions");
+        assert.deepEqual(logs.map((m) => m.content), [oldest, middle, newest], "launch order across runs, the parent's runs included; empty files and other keys left out");
+
+        const review = run({ ...base, mode: "review", qaResultPath: join(f.root, "qa-result.json") });
+        assert.equal(review.code, 0, JSON.stringify(review.json));
+        assert.ok(!(await readFile(review.json.path, "utf8")).includes("developer-decisions-"), "the reviewer judges without the developer's reasons");
     } finally {
         await rm(f.root, { recursive: true, force: true });
     }
