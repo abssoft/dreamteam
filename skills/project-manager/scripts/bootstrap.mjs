@@ -6,7 +6,9 @@
 // Input: single CLI arg — JSON:
 //   {runtime:"codex"|"claude"|"antigravity", projectRoot, repo?, key?, model?, modelsCachePath?,
 //    defaults?: {base?, delivery?, returns?}, tracker?: {kind, label?}}
-// `model` is the per-run override from the `модель <значение>` token;
+// `model` is the per-run override from the `модель <значение>` token — on
+// Codex a slug or an alias (astra | sol | terra), optionally followed by an
+// effort (see `codexOverride()`);
 // `defaults` are the adapter's policy defaults; `tracker` names the dispatcher
 // for the profile's tracker check; `modelsCachePath` overrides the Codex
 // models cache location (diagnostics/tests only).
@@ -18,15 +20,17 @@
 // developer_xl, developer_ultra, reviewer_depth_1 … reviewer_depth_5,
 // reviewer_ultra). Default models per row (ROW_MODELS: Claude — sonnet up to
 // size M, opus above and for `ультра`, opus for research, sonnet then opus up
-// the review depth; Codex — gpt-6.2-sol for developer XS/S, gpt-6.2-astra above
+// the review depth; Codex — gpt-6.2-sol for developer XS/S, gpt-6.3-astra above
 // and for `ультра`, gpt-6.1-sol for research, gpt-6.1-terra for review but
-// depth 5, gpt-6.2-astra; Antigravity — the invoke_subagent Model tier, which
+// depth 5, gpt-6.3-astra; Antigravity — the invoke_subagent Model tier, which
 // names no model: flash (Hydrogen High) for developer XS/S, research XS/S and
 // review depth 1–2, pro (Hydrogen XHigh) for M–XL, research M–XL and depth
 // 3–4, inherit — the session's own model — at depth 5 and on every `*_ultra`
 // row; the `*_ultra` rows are the
 // only ones at the top effort, chosen by the `ультра` token alone); an
-// override fills every row verbatim. `spawn_args` — the ready launcher
+// override fills every row: verbatim on Claude and Antigravity, on Codex with
+// the alias resolved and its effort, when named, replacing the row's.
+// `spawn_args` — the ready launcher
 // parameters per launch row (every row but research, which the PRD skill
 // launches itself): Codex {fork_turns: "none", model, reasoning_effort} with
 // `model` absent when inherited; Claude {model} — its effort is a prompt
@@ -63,12 +67,12 @@ import { LOCAL_DIR, ignored, loadEnvironment } from "./lib/profile.mjs";
 const ROLES = ["product-technologist", "software-developer", "qa-engineer", "code-reviewer", "project-manager"];
 
 // Role-model policy: one default model per launch row. Development runs at the
-// task size: Codex gpt-6.2-sol then gpt-6.2-astra, Claude sonnet then opus, the thinking
+// task size: Codex gpt-6.2-sol then gpt-6.3-astra, Claude sonnet then opus, the thinking
 // level rising with the size; the top effort is reserved for the `*_ultra`
 // rows. The PRD research children (rows `research` for an unsettled size —
 // medium — and `research_<size>`) run on that coding model — a weaker rung
 // fabricated paths in practice. Review runs at the depth review-pack --check
-// reports: 1 buys the cheapest pair, 5 the priciest; Codex reaches gpt-6.2-astra
+// reports: 1 buys the cheapest pair, 5 the priciest; Codex reaches gpt-6.3-astra
 // only at 5. Fable stays off the Claude table deliberately: an unproven
 // upgrade over opus for this work.
 const ROW_MODELS = Object.freeze({
@@ -103,16 +107,16 @@ const ROW_MODELS = Object.freeze({
     research_ultra: "gpt-6.2-sol",
     developer_xs: "gpt-6.2-sol",
     developer_s: "gpt-6.2-sol",
-    developer_m: "gpt-6.2-astra",
-    developer_l: "gpt-6.2-astra",
-    developer_xl: "gpt-6.2-astra",
-    developer_ultra: "gpt-6.2-astra",
+    developer_m: "gpt-6.3-astra",
+    developer_l: "gpt-6.3-astra",
+    developer_xl: "gpt-6.3-astra",
+    developer_ultra: "gpt-6.3-astra",
     reviewer_depth_1: "gpt-6.1-terra",
     reviewer_depth_2: "gpt-6.1-terra",
     reviewer_depth_3: "gpt-6.1-terra",
     reviewer_depth_4: "gpt-6.1-terra",
-    reviewer_depth_5: "gpt-6.2-astra",
-    reviewer_ultra: "gpt-6.2-astra",
+    reviewer_depth_5: "gpt-6.3-astra",
+    reviewer_ultra: "gpt-6.3-astra",
   }),
   // invoke_subagent takes a tier, not a model id: flash_lite is Gemini 3.5
   // Flash-Lite, flash and pro are Hydrogen at High and XHigh thinking, and
@@ -197,14 +201,16 @@ function readCodexCache(cachePath) {
     const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
     if (!Array.isArray(parsed?.models)) return null;
     const supported = new Map();
+    const hidden = new Set();
     for (const entry of parsed.models) {
       if (typeof entry?.slug !== "string") continue;
       const levels = (entry.supported_reasoning_levels ?? [])
         .map((level) => level?.effort)
         .filter((effort) => EFFORT_ORDER.includes(effort));
       supported.set(entry.slug, levels);
+      if (entry.visibility === "hide") hidden.add(entry.slug);
     }
-    return supported;
+    return { supported, hidden };
   } catch {
     return null;
   }
@@ -219,17 +225,52 @@ function clampEffort(requested, supportedLevels) {
   return below[0] ?? supportedLevels[0] ?? requested;
 }
 
+// Family aliases of the Codex override, each with its Cyrillic spelling;
+// `cол` with a Latin c is the usual keyboard-layout slip.
+const CODEX_ALIASES = Object.freeze({
+  astra: "astra", "астра": "astra",
+  sol: "sol", "сол": "sol", "cол": "sol",
+  terra: "terra", "терра": "terra",
+});
+const EFFORT_ALIASES = Object.freeze({ mid: "medium" });
+
+// The newest `gpt-<version>-<family>` among the slugs, by numeric version.
+function newestOfFamily(slugs, family) {
+  const version = (slug) => slug.match(/^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/);
+  return slugs
+    .filter((slug) => version(slug)?.[2] === family)
+    .sort((a, b) => version(b)[1].localeCompare(version(a)[1], "en", { numeric: true }))[0] ?? null;
+}
+
+// `<slug|alias> [effort]` → {model, effort}. An alias means the newest model
+// of its family the cache lists as selectable; without one there, the newest
+// the launch table names.
+function codexOverride(value, cache) {
+  const words = value.trim().split(/\s+/);
+  const last = words.at(-1).toLowerCase();
+  const named = EFFORT_ALIASES[last] ?? last;
+  const effort = words.length > 1 && EFFORT_ORDER.includes(named) ? named : null;
+  const name = (effort ? words.slice(0, -1) : words).join(" ");
+  const family = CODEX_ALIASES[name.toLowerCase()];
+  if (!family) return { model: name, effort };
+  const selectable = cache ? [...cache.supported.keys()].filter((slug) => !cache.hidden.has(slug)) : [];
+  return { model: newestOfFamily(selectable, family) ?? newestOfFamily(Object.values(ROW_MODELS.codex), family), effort };
+}
+
 export function resolveModels(runtime, override, modelsCachePath) {
   const source = override ? "override" : "default_ceiling";
   const efforts = EFFORTS[runtime];
-  const cache = runtime === "codex"
+  const catalog = runtime === "codex"
     ? readCodexCache(modelsCachePath ?? join(homedir(), ".codex", "models_cache.json"))
     : null;
+  const cache = catalog?.supported ?? null;
+  const chosen = override && runtime === "codex" ? codexOverride(override, catalog) : { model: override, effort: null };
   let warning = null;
   const rows = {};
 
-  for (const [row, requested] of Object.entries(efforts)) {
-    let model = override ?? ROW_MODELS[runtime][row];
+  for (const [row, rowEffort] of Object.entries(efforts)) {
+    const requested = chosen.effort ?? rowEffort;
+    let model = chosen.model ?? ROW_MODELS[runtime][row];
     let levels = null;
     if (cache !== null && cache.has(model)) {
       levels = cache.get(model);
@@ -345,7 +386,9 @@ const USAGE = `bootstrap.mjs — DreamTeam's half of the one-call startup probe.
 Arg: single JSON:
  {runtime:"codex"|"claude", projectRoot, repo?, key?, model?, modelsCachePath?,
   defaults?: {base?, delivery?, returns?}, tracker?: {kind, label?}}
-model — the per-run override from the "модель <значение>" token; defaults —
+model — the per-run override from the "модель <значение>" token; on codex
+"<slug | astra | sol | terra> [low | mid | high | xhigh | max | ultra]": an alias
+is the newest model of its family, the effort clamps to the model's levels; defaults —
 the adapter's policy defaults; tracker — the dispatcher's kind and label.
 Output: one JSON line {ok, version, plugin_root, roles{present, missing},
 scripts{prepare_worktree, stage, tidy, deliver, assignment, validate_profile,
