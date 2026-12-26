@@ -22,6 +22,10 @@
 //    material `journal`: what earlier runs did, left uncommitted, tried and
 //    failed), parentJournalPath? (develop, child runs: the parent item's
 //    journal → material `parent_journal`); ignored on review,
+//    (develop also carries, with no argument, every `developer-decisions-<id>.md` earlier
+//    developers of this key left in the item's runs → materials `decisions`,
+//    oldest first; a review packet never does: the reviewer judges the code
+//    without the developer's reasons)
 //    reviewPath? (the reviewer's Result file: develop retry → material `review`,
 //    the retry note and top-level `required_fixes` taken from its own fixes;
 //    repeat review → material `previous_review`),
@@ -55,8 +59,8 @@
 //               file is kept for inspection) | write_failed
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const MODES = Object.freeze({
@@ -95,6 +99,8 @@ Arg: single JSON:
   journalPath? (develop: the item's journal — bootstrap workflow.journal →
   material journal), parentJournalPath? (develop, child runs: the parent's
   journal → material parent_journal); both readable files, ignored on review,
+  (develop adds by itself the decision logs earlier developers of this key left
+  in the item's runs → materials decisions; a review packet never carries them)
   reviewPath? (reviewer's Result file: develop retry → material review + retry
   note + required_fixes from its fixes; repeat review → material previous_review),
   developmentResultPath? (review: developer's Result file → material
@@ -130,6 +136,25 @@ function out(value) {
   process.exit(value.ok ? 0 : 1);
 }
 
+// The decision logs of earlier developers of this key, oldest first: in the
+// runs beside runDir and in those of the journals' items, since a child's run
+// may have been started from either the child or its parent. A runDir outside
+// the `runs/<stamp>` layout is searched alone. The key is matched whole: runs
+// started without a key share one directory.
+function decisionLogs(args) {
+  const runDir = resolve(args.runDir);
+  const roots = new Set([args.journalPath, args.parentJournalPath].filter(isText).map((path) => join(dirname(resolve(path)), "runs")));
+  if (basename(dirname(runDir)) === "runs") roots.add(dirname(runDir));
+  const list = (dir) => { try { return readdirSync(dir); } catch { return []; } };
+  const dirs = new Set([runDir, ...[...roots].flatMap((root) => list(root).map((name) => join(root, name)))]);
+  const prefix = `developer-decisions-develop-${args.key}-`.toLowerCase();
+  const own = (name) => name.startsWith(prefix) && /^[0-9a-z]+-[0-9a-f]{6}\.md$/.test(name.slice(prefix.length));
+  return [...dirs]
+    .flatMap((dir) => list(dir).filter(own).map((name) => join(dir, name)))
+    .filter((path) => statSync(path).size > 0)
+    .sort((a, b) => (basename(a) < basename(b) ? -1 : 1));
+}
+
 function compose(args, qa) {
   const mode = MODES[args.mode];
   const materials = [
@@ -152,6 +177,11 @@ function compose(args, qa) {
   }
   if (args.mode === "develop" && isText(args.parentJournalPath)) {
     materials.push({ kind: "attachment_reference", name: "parent_journal", content: args.parentJournalPath, provenance: "журнал родительской задачи" });
+  }
+  if (args.mode === "develop") {
+    for (const path of decisionLogs(args)) {
+      materials.push({ kind: "attachment_reference", name: "decisions", content: path, provenance: "журнал решений предыдущего разработчика" });
+    }
   }
   if (args.mode === "develop" && isText(args.reviewPath)) {
     materials.push({ kind: "attachment_reference", name: "review", content: args.reviewPath, provenance: "результат ревью" });
