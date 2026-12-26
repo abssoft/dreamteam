@@ -6,9 +6,9 @@
 // Input: single CLI arg — JSON:
 //   {runtime:"codex"|"claude"|"antigravity", projectRoot, repo?, key?, model?, modelsCachePath?,
 //    defaults?: {base?, delivery?, returns?}, tracker?: {kind, label?}}
-// `model` is the per-run override from the `модель <значение>` token — on
-// Codex a slug or an alias (astra | sol | terra), optionally followed by an
-// effort (see `codexOverride()`);
+// `model` is the per-run override of the `модель <значение>` token for every
+// role — a slug or an alias of either vendor, optionally followed by an effort
+// (lib/models.mjs); a command naming models per stage goes through models.mjs;
 // `defaults` are the adapter's policy defaults; `tracker` names the dispatcher
 // for the profile's tracker check; `modelsCachePath` overrides the Codex
 // models cache location (diagnostics/tests only).
@@ -28,14 +28,17 @@
 // 3–4, inherit — the session's own model — at depth 5 and on every `*_ultra`
 // row; the `*_ultra` rows are the
 // only ones at the top effort, chosen by the `ультра` token alone); an
-// override fills every row: verbatim on Claude and Antigravity, on Codex with
-// the alias resolved and its effort, when named, replacing the row's.
+// override fills every row, the alias resolved and its effort, when named,
+// replacing the row's; a model of the other vendor fills the launch rows with
+// that vendor's ladder and leaves the research rows at their defaults.
 // `spawn_args` — the ready launcher
 // parameters per launch row (every row but research, which the PRD skill
 // launches itself): Codex {fork_turns: "none", model, reasoning_effort} with
 // `model` absent when inherited; Claude {model} — its effort is a prompt
 // phrase, not a launcher parameter, and stays in `models`; Antigravity
-// {Model} — the tier carries the thinking level, so `effort` is null. Codex pairs are
+// {Model} — the tier carries the thinking level, so `effort` is null; a model
+// of another vendor {cli, model, effort, phrase}, the `launch` input of
+// launch-role.mjs. Codex pairs are
 // checked against ~/.codex/models_cache.json: efforts clamp to the model's
 // supported levels; a default absent from a readable cache degrades to
 // model: null (= inherit the session model) with warning_reason
@@ -58,249 +61,14 @@
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkItems, profileProblems, resolvePolicy, trackerProblems } from "../../../contracts/validate-profile.mjs";
+import { resolveModels, spawnArgs } from "./lib/models.mjs";
 import { LOCAL_DIR, ignored, loadEnvironment } from "./lib/profile.mjs";
 
 const ROLES = ["product-technologist", "software-developer", "qa-engineer", "code-reviewer", "project-manager"];
-
-// Role-model policy: one default model per launch row. Development runs at the
-// task size: Codex gpt-6.2-sol then gpt-6.3-astra, Claude sonnet then opus, the thinking
-// level rising with the size; the top effort is reserved for the `*_ultra`
-// rows. The PRD research children (rows `research` for an unsettled size —
-// medium — and `research_<size>`) run on that coding model — a weaker rung
-// fabricated paths in practice. Review runs at the depth review-pack --check
-// reports: 1 buys the cheapest pair, 5 the priciest; Codex reaches gpt-6.3-astra
-// only at 5. Fable stays off the Claude table deliberately: an unproven
-// upgrade over opus for this work.
-const ROW_MODELS = Object.freeze({
-  claude: Object.freeze({
-    research: "opus",
-    research_xs: "opus",
-    research_s: "opus",
-    research_m: "opus",
-    research_l: "opus",
-    research_xl: "opus",
-    research_ultra: "opus",
-    developer_xs: "sonnet",
-    developer_s: "sonnet",
-    developer_m: "sonnet",
-    developer_l: "opus",
-    developer_xl: "opus",
-    developer_ultra: "opus",
-    reviewer_depth_1: "sonnet",
-    reviewer_depth_2: "sonnet",
-    reviewer_depth_3: "opus",
-    reviewer_depth_4: "opus",
-    reviewer_depth_5: "opus",
-    reviewer_ultra: "opus",
-  }),
-  codex: Object.freeze({
-    research: "gpt-6.2-sol",
-    research_xs: "gpt-6.2-sol",
-    research_s: "gpt-6.2-sol",
-    research_m: "gpt-6.2-sol",
-    research_l: "gpt-6.2-sol",
-    research_xl: "gpt-6.2-sol",
-    research_ultra: "gpt-6.2-sol",
-    developer_xs: "gpt-6.2-sol",
-    developer_s: "gpt-6.2-sol",
-    developer_m: "gpt-6.3-astra",
-    developer_l: "gpt-6.3-astra",
-    developer_xl: "gpt-6.3-astra",
-    developer_ultra: "gpt-6.3-astra",
-    reviewer_depth_1: "gpt-6.1-terra",
-    reviewer_depth_2: "gpt-6.1-terra",
-    reviewer_depth_3: "gpt-6.1-terra",
-    reviewer_depth_4: "gpt-6.1-terra",
-    reviewer_depth_5: "gpt-6.3-astra",
-    reviewer_ultra: "gpt-6.3-astra",
-  }),
-  // invoke_subagent takes a tier, not a model id: flash_lite is Gemini 3.5
-  // Flash-Lite, flash and pro are Hydrogen at High and XHigh thinking, and
-  // inherit is the model the user chose for the session — the only way to
-  // Neon or Carbon.
-  antigravity: Object.freeze({
-    research: "pro",
-    research_xs: "flash",
-    research_s: "flash",
-    research_m: "pro",
-    research_l: "pro",
-    research_xl: "pro",
-    research_ultra: "inherit",
-    developer_xs: "flash",
-    developer_s: "flash",
-    developer_m: "pro",
-    developer_l: "pro",
-    developer_xl: "pro",
-    developer_ultra: "inherit",
-    reviewer_depth_1: "flash",
-    reviewer_depth_2: "flash",
-    reviewer_depth_3: "pro",
-    reviewer_depth_4: "pro",
-    reviewer_depth_5: "inherit",
-    reviewer_ultra: "inherit",
-  }),
-});
-
-// Requested efforts per row; Claude values are prompt phrases (null: no
-// phrase), Codex values are spawn reasoning levels.
-const EFFORTS = Object.freeze({
-  claude: Object.freeze({
-    research: "think",
-    research_xs: "think",
-    research_s: "think",
-    research_m: "think hard",
-    research_l: "think hard",
-    research_xl: "think harder",
-    research_ultra: "ultrathink",
-    developer_xs: null,
-    developer_s: "think",
-    developer_m: "think hard",
-    developer_l: "think hard",
-    developer_xl: "think harder",
-    developer_ultra: "ultracode",
-    reviewer_depth_1: null,
-    reviewer_depth_2: "think hard",
-    reviewer_depth_3: null,
-    reviewer_depth_4: "think hard",
-    reviewer_depth_5: "think harder",
-    reviewer_ultra: "ultrathink",
-  }),
-  codex: Object.freeze({
-    research: "medium",
-    research_xs: "medium",
-    research_s: "medium",
-    research_m: "high",
-    research_l: "xhigh",
-    research_xl: "xhigh",
-    research_ultra: "ultra",
-    developer_xs: "medium",
-    developer_s: "high",
-    developer_m: "medium",
-    developer_l: "high",
-    developer_xl: "xhigh",
-    developer_ultra: "ultra",
-    reviewer_depth_1: "medium",
-    reviewer_depth_2: "high",
-    reviewer_depth_3: "xhigh",
-    reviewer_depth_4: "xhigh",
-    reviewer_depth_5: "xhigh",
-    reviewer_ultra: "ultra",
-  }),
-  // The tier already fixes the thinking level.
-  antigravity: Object.freeze(Object.fromEntries(Object.keys(ROW_MODELS.antigravity).map((row) => [row, null]))),
-});
-
-const EFFORT_ORDER = ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
-
-function readCodexCache(cachePath) {
-  try {
-    const parsed = JSON.parse(readFileSync(cachePath, "utf8"));
-    if (!Array.isArray(parsed?.models)) return null;
-    const supported = new Map();
-    const hidden = new Set();
-    for (const entry of parsed.models) {
-      if (typeof entry?.slug !== "string") continue;
-      const levels = (entry.supported_reasoning_levels ?? [])
-        .map((level) => level?.effort)
-        .filter((effort) => EFFORT_ORDER.includes(effort));
-      supported.set(entry.slug, levels);
-      if (entry.visibility === "hide") hidden.add(entry.slug);
-    }
-    return { supported, hidden };
-  } catch {
-    return null;
-  }
-}
-
-function clampEffort(requested, supportedLevels) {
-  if (supportedLevels.includes(requested)) return requested;
-  const requestedRank = EFFORT_ORDER.indexOf(requested);
-  const below = supportedLevels
-    .filter((level) => EFFORT_ORDER.indexOf(level) < requestedRank)
-    .sort((a, b) => EFFORT_ORDER.indexOf(b) - EFFORT_ORDER.indexOf(a));
-  return below[0] ?? supportedLevels[0] ?? requested;
-}
-
-// Family aliases of the Codex override, each with its Cyrillic spelling;
-// `cол` with a Latin c is the usual keyboard-layout slip.
-const CODEX_ALIASES = Object.freeze({
-  astra: "astra", "астра": "astra",
-  sol: "sol", "сол": "sol", "cол": "sol",
-  terra: "terra", "терра": "terra",
-});
-const EFFORT_ALIASES = Object.freeze({ mid: "medium" });
-
-// The newest `gpt-<version>-<family>` among the slugs, by numeric version.
-function newestOfFamily(slugs, family) {
-  const version = (slug) => slug.match(/^gpt-(\d+(?:\.\d+)*)-([a-z]+)$/);
-  return slugs
-    .filter((slug) => version(slug)?.[2] === family)
-    .sort((a, b) => version(b)[1].localeCompare(version(a)[1], "en", { numeric: true }))[0] ?? null;
-}
-
-// `<slug|alias> [effort]` → {model, effort}. An alias means the newest model
-// of its family the cache lists as selectable; without one there, the newest
-// the launch table names.
-function codexOverride(value, cache) {
-  const words = value.trim().split(/\s+/);
-  const last = words.at(-1).toLowerCase();
-  const named = EFFORT_ALIASES[last] ?? last;
-  const effort = words.length > 1 && EFFORT_ORDER.includes(named) ? named : null;
-  const name = (effort ? words.slice(0, -1) : words).join(" ");
-  const family = CODEX_ALIASES[name.toLowerCase()];
-  if (!family) return { model: name, effort };
-  const selectable = cache ? [...cache.supported.keys()].filter((slug) => !cache.hidden.has(slug)) : [];
-  return { model: newestOfFamily(selectable, family) ?? newestOfFamily(Object.values(ROW_MODELS.codex), family), effort };
-}
-
-export function resolveModels(runtime, override, modelsCachePath) {
-  const source = override ? "override" : "default_ceiling";
-  const efforts = EFFORTS[runtime];
-  const catalog = runtime === "codex"
-    ? readCodexCache(modelsCachePath ?? join(homedir(), ".codex", "models_cache.json"))
-    : null;
-  const cache = catalog?.supported ?? null;
-  const chosen = override && runtime === "codex" ? codexOverride(override, catalog) : { model: override, effort: null };
-  let warning = null;
-  const rows = {};
-
-  for (const [row, rowEffort] of Object.entries(efforts)) {
-    const requested = chosen.effort ?? rowEffort;
-    let model = chosen.model ?? ROW_MODELS[runtime][row];
-    let levels = null;
-    if (cache !== null && cache.has(model)) {
-      levels = cache.get(model);
-    } else if (cache !== null && override) {
-      warning = "override_not_in_models_cache";
-    } else if (cache !== null) {
-      // The default is missing from the cache: inherit the session model.
-      if (!row.startsWith("research")) warning = "ceiling_not_in_models_cache";
-      model = null;
-    }
-    rows[row] = { model, effort: levels ? clampEffort(requested, levels) : requested };
-  }
-  return { source, warning_reason: warning, ...rows };
-}
-
-// The launcher parameters the role passes verbatim, one object per row it
-// launches itself — copying a ready object leaves nothing to omit. An
-// inherited model (null) is an absent key, never `model: null`.
-export function spawnArgs(runtime, models) {
-  const args = {};
-  for (const row of Object.keys(EFFORTS[runtime])) {
-    if (row.startsWith("research")) continue;
-    const { model, effort } = models[row];
-    const withModel = model === null ? {} : { model };
-    args[row] = runtime === "codex"
-      ? { fork_turns: "none", ...withModel, reasoning_effort: effort }
-      : runtime === "antigravity" ? { Model: model ?? "inherit" } : withModel;
-  }
-  return args;
-}
 
 function out(value) {
   process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -386,12 +154,14 @@ const USAGE = `bootstrap.mjs — DreamTeam's half of the one-call startup probe.
 Arg: single JSON:
  {runtime:"codex"|"claude", projectRoot, repo?, key?, model?, modelsCachePath?,
   defaults?: {base?, delivery?, returns?}, tracker?: {kind, label?}}
-model — the per-run override from the "модель <значение>" token; on codex
-"<slug | astra | sol | terra> [low | mid | high | xhigh | max | ultra]": an alias
-is the newest model of its family, the effort clamps to the model's levels; defaults —
+model — the per-run override from the "модель <значение>" token, one model for every
+role: "<slug | astra | sol | terra | opus | sonnet | haiku | fable> [low | mid | high |
+xhigh | max | ultra]", either vendor in either session; an astra | sol | terra alias is
+the newest model of its family, the effort clamps to the model's levels (models per
+stage: models.mjs --usage); defaults —
 the adapter's policy defaults; tracker — the dispatcher's kind and label.
 Output: one JSON line {ok, version, plugin_root, roles{present, missing},
-scripts{prepare_worktree, stage, tidy, deliver, assignment, validate_profile,
+scripts{prepare_worktree, stage, tidy, deliver, assignment, models, launch_role, validate_profile,
 validate_adapter, validate_assignment, review_pack, mockup_render, agent_usage},
 run_dir (<workflow.dir>/runs/<stamp>), workflow{root, placement: "repository" (the
 primary checkout's .dreamteam/workflow, when it git-ignores .dreamteam/) | "temp"
@@ -406,7 +176,8 @@ developer_xl, developer_ultra, reviewer_depth_1 … reviewer_depth_5, reviewer_u
 spawn_args (ready launcher parameters per launch row, passed verbatim: codex
 {fork_turns, model?, reasoning_effort} — model absent = inherit the session model;
 claude {model}, the effort phrase stays in models; antigravity {Model} — the
-invoke_subagent tier flash | pro | inherit, effort null)}.
+invoke_subagent tier flash | pro | inherit, effort null; a model of another vendor
+{cli, model, effort, phrase} — launched by scripts.launch_role)}.
 ok:false codes: bad_args | bootstrap_error.
 `;
 
@@ -450,7 +221,8 @@ function main() {
   if (policy.base === null && toplevel) { policy.base = defaultBranch(toplevel); policy.source.base = "repository"; }
   const terminology = report.references?.terminology ?? null;
   const terminologyPath = terminology && toplevel ? join(toplevel, terminology) : null;
-  const models = resolveModels(runtime, modelOverride, cachePathOverride);
+  const { unknown, ...models } = resolveModels(runtime, modelOverride, cachePathOverride);
+  if (unknown.length > 0) models.warning_reason ??= "override_unknown";
 
   const { run_dir: runDir, workflow: workflowDirs } = workflow(gate?.primary ?? null, key);
   const line = {
@@ -464,6 +236,8 @@ function main() {
       tidy: join(scriptsDir, "tidy.mjs"),
       deliver: join(scriptsDir, "deliver.mjs"),
       assignment: join(scriptsDir, "assignment.mjs"),
+      models: join(scriptsDir, "models.mjs"),
+      launch_role: join(scriptsDir, "launch-role.mjs"),
       validate_profile: join(pluginRoot, "contracts", "validate-profile.mjs"),
       validate_adapter: join(pluginRoot, "contracts", "validate-adapter.mjs"),
       validate_assignment: join(pluginRoot, "contracts", "validate-assignment.mjs"),
