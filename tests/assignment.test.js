@@ -313,6 +313,25 @@ test("bad arguments and a missing validator fail closed", async () => {
     }
 });
 
+test("simple mode reaches both roles as the first accepted decision", async () => {
+    const f = await fixture();
+    try {
+        const qaFile = join(f.root, "qa-result.json");
+        await writeFile(qaFile, JSON.stringify(qaResult()));
+        const base = { runDir: f.root, key: "PRJ-7", title: "Title", baseRef: "master", validator: f.validator, files: { issue: f.issue }, acceptedDecisions: ["без миграций"] };
+        const decisions = async (extra) => JSON.parse(await readFile(run({ ...base, ...extra }).json.path, "utf8")).accepted_decisions;
+
+        for (const mode of [{ mode: "develop" }, { mode: "review", qaResultPath: qaFile }]) {
+            assert.deepEqual(await decisions(mode), ["без миграций"]);
+            const [simple, ...rest] = await decisions({ ...mode, simple: true });
+            assert.ok(simple.startsWith("режим «проще»"));
+            assert.deepEqual(rest, ["без миграций"]);
+        }
+    } finally {
+        await rm(f.root, { recursive: true, force: true });
+    }
+});
+
 test("the QA gate comes from dreamteam.json: declareGate widens the developer's scope, a review refuses a gate that was not declared", async () => {
     const f = await fixture();
     try {

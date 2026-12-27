@@ -4,7 +4,7 @@ Loaded on an explicit creation request (`создай`, `сделай`), on a ke
 
 ## Creating first — development modes
 
-Only on an explicit creation request with `разработка` (with or without `просто`).
+Only on an explicit creation request with `разработка` (with or without `просто` or `проще`).
 
 1. Standalone: one adapter call creates: `create '{"title":"<name>","description":"<run_dir>/description.md"|null,"parent":null,"fields":{…}}` — the adapter creates the item in its backlog with the AI mark applied best-effort and answers `{key, id, url}`; then resolve it with the §3 call (`"mark": true`). `create_uncertain` retains nothing to act on: stop for the human to reconcile.
 2. Description at creation: the substantive body the user passed with the creation request goes into `<run_dir>/description.md` verbatim — user-authored source material persisted into the item, so later stages work from the item itself, not from chat history. You copy, never compose: no managed sections, no rewording, no summaries of your own; a request carrying nothing beyond the name creates an empty description (`"description": null`).
