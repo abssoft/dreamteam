@@ -7,7 +7,9 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { roleProgress, roleStatus } from "./lib/role-progress.mjs";
 
 const USAGE = `launch-role.mjs — one role launch on another vendor's model, through its CLI.
 Arg: single JSON {launch: <spawn_args.<row> verbatim: {cli:"codex"|"claude", model, effort, phrase}>,
@@ -16,7 +18,11 @@ Runs until the role finishes (minutes to tens of minutes): run it in the backgro
 The role comes from the packet and its skill from this plugin; a run that ends without
 result-<assignment_id>.json is resumed once with the closing-contract reminder.
 Codex runs under the user's own sandbox_mode, workspace-write when the config names none;
-Claude under --permission-mode auto.
+Claude under --permission-mode auto. Both stream events privately.
+<packet>.progress.json is replaced on activity and once a minute. No progress on stdout.
+--status <packet> reads one compact snapshot on demand: running | quiet (5 min without
+CLI events or journal activity) | unreachable | finished, or progress_unavailable.
+A snapshot is advisory only. No timeouts, termination or automatic relaunch.
 Output: one JSON line {ok, runtime, session_id, result (the Result v1 file), log (<packet>.log)}.
 ok:false codes: bad_args | cli_unavailable | cli_failed (exit, error_tail) | result_missing.
 `;
@@ -44,32 +50,36 @@ function command({ cli, model, effort }, runDir, prompt, resume) {
       ...codexSandbox(), "--add-dir", runDir, ...(resume ? ["resume", resume] : []), prompt];
   }
   // The prompt goes before --add-dir, which takes every following word.
-  return ["-p", prompt, "--output-format", "json", "--model", model, ...(effort ? ["--effort", effort] : []),
+  return ["-p", prompt, "--output-format", "stream-json", "--verbose", "--model", model, ...(effort ? ["--effort", effort] : []),
     "--permission-mode", "auto", ...(resume ? ["--resume", resume] : []), "--add-dir", runDir, pluginRoot];
 }
 
-function run(cli, args, cwd) {
+function run(cli, args, cwd, progress) {
   return new Promise((done) => {
     const child = spawn(cli, args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    progress.start(child.pid);
+    let sessionId = null;
     let stdout = "";
     let stderr = "";
-    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    // Drain complete JSON lines even when a UTF-8 character straddles chunks.
+    // Claude's verbose stream contains private tool data: retain only the
+    // final result that --output-format json used to put in the local log.
+    createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
+      if (cli === "codex") stdout += line + "\n";
+      let event;
+      try { event = JSON.parse(line); } catch { return; }
+      progress.event(event);
+      const id = event?.thread_id ?? event?.session_id;
+      if (!sessionId && typeof id === "string") sessionId = id;
+      if (cli === "claude" && event?.type === "result") stdout = line;
+    });
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.on("error", (error) => done({ missing: error.code === "ENOENT", exit: null, stdout, stderr: String(error) }));
-    child.on("close", (exit) => done({ missing: false, exit, stdout, stderr }));
+    child.on("close", (exit) => done({ missing: false, exit, stdout, stderr, sessionId }));
   });
 }
 
-function sessionId(stdout) {
-  for (const line of stdout.split("\n")) {
-    try {
-      const event = JSON.parse(line);
-      const id = event.thread_id ?? event.session_id;
-      if (typeof id === "string") return id;
-    } catch { /* not an event line */ }
-  }
-  return null;
-}
+if (process.argv[2] === "--status") out(roleStatus(process.argv[3]));
 
 if (["--usage", "--help", "-h"].includes(process.argv[2])) {
   process.stdout.write(USAGE);
@@ -89,20 +99,26 @@ const log = `${resolve(packet)}.log`;
 const closing = `Заверши по контракту Result v1 своего навыка: файл \`${result}\`, последним сообщением — только envelope`;
 const prompt = [`Выполни навык \`${join(pluginRoot, "skills", assignment.role, "SKILL.md")}\` по Assignment @${resolve(packet)}`, closing, launch.phrase].filter(Boolean).join("\n");
 
+const progress = roleProgress(packet, workspace, launch, assignment);
 let transcript = "";
 let session = null;
 async function attempt(text) {
-  const answer = await run(launch.cli, command(launch, runDir, text, session), workspace);
-  session ??= sessionId(answer.stdout);
+  const answer = await run(launch.cli, command(launch, runDir, text, session), workspace, progress);
+  session ??= answer.sessionId;
   transcript += `${answer.stdout}\n${answer.stderr}\n`;
-  writeFileSync(log, transcript);
+  writeFileSync(log, transcript, { mode: 0o600 });
   return answer;
 }
 
+function finish(report) {
+  progress.finish(report.ok ? "result_received" : report.code);
+  out(report);
+}
+
 let answer = await attempt(prompt);
-if (answer.missing) out({ ok: false, code: "cli_unavailable", runtime: launch.cli });
+if (answer.missing) finish({ ok: false, code: "cli_unavailable", runtime: launch.cli });
 if (!existsSync(result) && answer.exit === 0 && session) answer = await attempt(closing);
 const report = { runtime: launch.cli, session_id: session, log };
-if (existsSync(result)) out({ ok: true, ...report, result });
-if (answer.exit !== 0) out({ ok: false, code: "cli_failed", ...report, exit: answer.exit, error_tail: `${answer.stderr}\n${answer.stdout}`.trim().slice(-1500) });
-out({ ok: false, code: "result_missing", ...report });
+if (existsSync(result)) finish({ ok: true, ...report, result });
+if (answer.exit !== 0) finish({ ok: false, code: "cli_failed", ...report, exit: answer.exit, error_tail: `${answer.stderr}\n${answer.stdout}`.trim().slice(-1500) });
+finish({ ok: false, code: "result_missing", ...report });
