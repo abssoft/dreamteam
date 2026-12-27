@@ -111,12 +111,22 @@ A label becomes a finding only where this change makes its cost concrete: the fu
 
 This policy governs every comment newly added or changed in implementation artifacts, including client-visible query comments. The developer writes to it; the reviewer checks each added or changed comment against it and reports one that fails as a finding.
 
-- Default to no comment.
+The reader is a developer, or an agent in a new session, who has only this file: no task, no log, no conversation. They must learn what the unit is for and what it relies on without reading its callers. The project's own comment rules (language, form, stricter limits) win where they differ.
+
+Two levels are written by default, for every module and exported function the change adds and for one whose contract it changes:
+
+- **Module** — a short header: what it is responsible for, its place among its neighbours (who calls it, what it hands on), the agreements it keeps. A module with one main export carries this on the export instead.
+- **Exported function or class** — its contract, as far as the name and signature do not show it: what the result means, what it changes or sends, when it refuses or throws, what the caller must do before or after. A one-line helper whose name says it all needs none, and neither does a test file: its case names are the contract.
+
+Inside a body the default is no comment, and these rules apply:
+
 - Never reference the assignment, tracker items, or any other task identifiers.
 - A comment may state only the essential why or a non-obvious constraint, invariant, edge case, side effect, workaround, security or performance trade-off, compatibility requirement, failure mode, or operational caveat.
-- Explain why the code has this shape and, when useful, what breaks if it changes; never narrate what a method, query, expression, or variable does, and never add tutorial prose, work logs, or generated filler.
-- Self-explanatory code with no hidden constraint gets no comment. If a comment would explain what the code does, improve naming, structure, or extraction instead when that stays within scope; otherwise omit the comment.
+- Explain why the code has this shape and, when useful, what breaks if it changes; never narrate statements, queries, expressions or variables line by line, and never add tutorial prose, work logs, or generated filler. A contract that only rewords the name is the same filler.
+- A business rule encoded in a condition, a limit or threshold whose value is not self-evident, a required order of calls, and a deliberate refusal or silent fallback get their reason beside them.
+- A decision settled during the work that the next developer could undo by accident — an alternative rejected, a dead end, a constraint found — is not finished until its reason stands in the code. Reports and decision logs stay with the task; the code is what remains. A decision that outgrows a few lines goes to the project's ADR, and the comment states the rule it leaves.
+- Self-explanatory code inside a body with no hidden constraint gets no comment. If a comment would explain what the code does, improve naming, structure, or extraction instead when that stays within scope; otherwise omit the comment.
 - Never invent rationale. When unknown intent affects correctness, the developer returns `needs_human`; otherwise the code stays uncommented.
 - Preserve existing comments that explain non-obvious behavior. Remove redundant, stale, or purely decorative comments only inside the assignment diff or directly changed code; do not rewrite or clean up unrelated existing comments.
 
-Self-check for every comment before handoff: is it necessary; does it explain why rather than what; does it capture a constraint, invariant, or edge case not obvious from the code; will it stay true after a small refactor. A comment that fails is removed or rewritten. The missing comment is the mirror case: a non-obvious constraint, invariant, edge case, workaround or failure mode left without its why fails the same check.
+Self-check for every comment before handoff: is it necessary; does it state a purpose, a contract or a why rather than retell the code; does it capture a constraint, invariant, or edge case not obvious from the code; will it stay true after a small refactor. A comment that fails is removed or rewritten. The missing comment is the mirror case and fails the same check: a new module or exported function without its purpose and contract, or a non-obvious constraint, invariant, edge case, workaround or failure mode left without its why.
