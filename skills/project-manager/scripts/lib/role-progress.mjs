@@ -64,7 +64,7 @@ function observe(state, workspace, event) {
 
 // One monitor spans the initial CLI and its optional handoff reminder.
 // Progress is advisory: a missing or unwritable snapshot cannot reject a Result.
-export function roleProgress(packet, workspace, launch, assignment) {
+export function roleProgress(packet, workspace, launch, assignment, notify) {
   const path = `${resolve(packet)}.progress.json`;
   const state = {
     role: assignment.role, runtime: launch.cli, model: launch.model, effort: launch.effort,
@@ -72,10 +72,23 @@ export function roleProgress(packet, workspace, launch, assignment) {
     last_event_at: null, events: 0, tools: 0, edit_requests: 0, recent: [],
   };
   if (state.role === "code-reviewer") state.review_id = assignment.assignment_id;
-  function save() {
+  let warned = false;
+  function save(activity = false) {
+    const previousJournal = state.review?.journal_at;
+    const snapshot = sample(state, packet, Date.now());
+    const journalUpdated = snapshot.review?.journal_at && snapshot.review.journal_at !== previousJournal;
+    if (notify && state.role === "code-reviewer" && !state.finished_at) {
+      if (!warned && snapshot.status === "quiet" && snapshot.idle_seconds >= 600) {
+        warned = true;
+        notify({ notice: "review_idle", idle_seconds: snapshot.idle_seconds });
+      } else if (warned && snapshot.status === "running" && (activity || journalUpdated)) {
+        warned = false;
+        notify({ notice: "review_resumed" });
+      }
+    }
     try {
       const temp = `${path}.${process.pid}.tmp`;
-      writeFileSync(temp, JSON.stringify(sample(state, packet, Date.now())), { mode: 0o600 });
+      writeFileSync(temp, JSON.stringify(snapshot), { mode: 0o600 });
       renameSync(temp, path);
     } catch { /* Status reports unavailable when monitoring cannot write. */ }
   }
@@ -94,7 +107,8 @@ export function roleProgress(packet, workspace, launch, assignment) {
       state.events++;
       state.last_event_at = new Date().toISOString();
       try { observe(state, workspace, event); } catch { /* Unknown tool shape or inaccessible path. */ }
-      save();
+      // Terminal events are followed by the report, not evidence of resumed work.
+      save(!["result", "error", "turn.completed", "turn.failed"].includes(event.type));
     },
     finish(outcome) {
       clearInterval(timer);

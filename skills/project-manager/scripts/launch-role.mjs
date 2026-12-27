@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { startReview, reviewReplies, waitReview } from "./lib/review-wait.mjs";
 import { roleProgress, roleStatus } from "./lib/role-progress.mjs";
 
 const USAGE = `launch-role.mjs — one role launch on another vendor's model, through its CLI.
@@ -22,9 +23,12 @@ Claude under --permission-mode auto. Both stream events privately.
 <packet>.progress.json is replaced on activity and once a minute. No progress on stdout.
 --status <packet> reads one compact snapshot on demand: running | quiet (5 min without
 CLI events or journal activity) | unreachable | finished, or progress_unavailable.
+--notify before the JSON enables review alerts. A wait returns one terminal report
+or {notice:review_idle|review_resumed,cursor,idle_seconds?}. After a notice use
+--wait <packet> <cursor> for the next reply. Never repeat the launch.
 A snapshot is advisory only. No timeouts, termination or automatic relaunch.
 Output: one JSON line {ok, runtime, session_id, result (the Result v1 file), log (<packet>.log)}.
-ok:false codes: bad_args | cli_unavailable | cli_failed (exit, error_tail) | result_missing.
+ok:false codes: bad_args | cli_unavailable | cli_failed (exit, error_tail) | result_missing | review_wait_lost.
 `;
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -79,27 +83,33 @@ function run(cli, args, cwd, progress) {
   });
 }
 
+if (process.argv[2] === "--wait") out(await waitReview(process.argv[3], process.argv[4]));
 if (process.argv[2] === "--status") out(roleStatus(process.argv[3]));
 
 if (["--usage", "--help", "-h"].includes(process.argv[2])) {
   process.stdout.write(USAGE);
   process.exit(0);
 }
+const notify = process.argv[2] === "--notify";
+const worker = process.argv[2] === "--review-worker" && process.connected;
+const input = process.argv[notify || worker ? 3 : 2];
 let launch, packet, workspace, assignment;
 try {
-  ({ launch, packet, workspace } = JSON.parse(process.argv[2] ?? ""));
+  ({ launch, packet, workspace } = JSON.parse(input ?? ""));
   assignment = JSON.parse(readFileSync(packet, "utf8"));
 } catch { out({ ok: false, code: "bad_args" }); }
 if (!["codex", "claude"].includes(launch?.cli) || typeof launch.model !== "string" || typeof workspace !== "string" || !existsSync(workspace)
   || !ROLES.includes(assignment?.role) || typeof assignment.assignment_id !== "string") out({ ok: false, code: "bad_args" });
 
+if (notify && assignment.role === "code-reviewer") out(await startReview(process.argv[1], input));
+const reply = worker ? reviewReplies(packet) : null;
 const runDir = dirname(resolve(packet));
 const result = join(runDir, `result-${assignment.assignment_id}.json`);
 const log = `${resolve(packet)}.log`;
 const closing = `Заверши по контракту Result v1 своего навыка: файл \`${result}\`, последним сообщением — только envelope`;
 const prompt = [`Выполни навык \`${join(pluginRoot, "skills", assignment.role, "SKILL.md")}\` по Assignment @${resolve(packet)}`, closing, launch.phrase].filter(Boolean).join("\n");
 
-const progress = roleProgress(packet, workspace, launch, assignment);
+const progress = roleProgress(packet, workspace, launch, assignment, reply);
 let transcript = "";
 let session = null;
 async function attempt(text) {
@@ -110,15 +120,17 @@ async function attempt(text) {
   return answer;
 }
 
-function finish(report) {
-  progress.finish(report.ok ? "result_received" : report.code);
-  out(report);
+async function launchRole() {
+  let answer = await attempt(prompt);
+  if (answer.missing) return { ok: false, code: "cli_unavailable", runtime: launch.cli };
+  if (!existsSync(result) && answer.exit === 0 && session) answer = await attempt(closing);
+  const report = { runtime: launch.cli, session_id: session, log };
+  if (existsSync(result)) return { ok: true, ...report, result };
+  if (answer.exit !== 0) return { ok: false, code: "cli_failed", ...report, exit: answer.exit, error_tail: `${answer.stderr}\n${answer.stdout}`.trim().slice(-1500) };
+  return { ok: false, code: "result_missing", ...report };
 }
 
-let answer = await attempt(prompt);
-if (answer.missing) finish({ ok: false, code: "cli_unavailable", runtime: launch.cli });
-if (!existsSync(result) && answer.exit === 0 && session) answer = await attempt(closing);
-const report = { runtime: launch.cli, session_id: session, log };
-if (existsSync(result)) finish({ ok: true, ...report, result });
-if (answer.exit !== 0) finish({ ok: false, code: "cli_failed", ...report, exit: answer.exit, error_tail: `${answer.stderr}\n${answer.stdout}`.trim().slice(-1500) });
-finish({ ok: false, code: "result_missing", ...report });
+const report = await launchRole();
+progress.finish(report.ok ? "result_received" : report.code);
+if (reply) reply(report);
+else out(report);
