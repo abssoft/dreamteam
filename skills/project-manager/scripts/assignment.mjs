@@ -12,6 +12,8 @@
 //    verification?: [text, …], excluded?: [text, …],
 //    declareGate?: true (develop, modifier `гейт`: the scope gains declaring
 //    the project's QA gate — `checks` in dreamteam.json; ignored on review),
+//    simple?: true (both modes, modifiers `проще` and `просто`: the accepted
+//    decision that turns on the roles' simple mode, first in the list),
 //    acceptedDecisions?: [text, …] (the human's decisions: the free text beside
 //    the command and the «решение человека» entries of the journal →
 //    `accepted_decisions`, frozen authority for both roles),
@@ -77,6 +79,12 @@ const MODES = Object.freeze({
 });
 
 const DECLARE_GATE = "объявить гейт QA проекта, если его ещё нет: ключ `checks` в `dreamteam.json` корня репозитория — непустой список команд полного набора проверок проекта (линтеры, статический анализ, тесты, сборка), каждая ровно так, как её запускают правила репозитория, с хоста из корня checkout; файла нет — создать `{ \"version\": 1, \"checks\": […] }`; остальные ключи файла не трогать; команды, переписывающие файлы, и подстановки вида `{slug}` не включать";
+// The rules of simple mode ride in the packet, so the role skills carry none of
+// them and a run without the modifier reads nothing about it.
+const SIMPLE_MODE = Object.freeze({
+  develop: "режим «проще»: построить наименьшее решение, которое полностью закрывает задачу, без задела на следующие шаги; новый файл, класс или слой — только когда без него нельзя; упрощение с известным потолком предпочтительно, пока нагрузка под ним, потолок назвать в комментарии; критерии приемки, вызывающий код, тесты, проверки ввода, безопасность и защита данных не урезаются; перед сдачей убрать из диффа всё, без чего задача решена; `why` закончить строкой «Не сделано: …»",
+  review: "режим «проще»: принято наименьшее решение без задела на следующие шаги; упрощение с названным в комментарии потолком — не дефект, пока нагрузка под ним; лишний код — дефект, как обычно",
+});
 const RETRY_NOTE = "В рабочем дереве уже лежит предыдущая попытка по этой задаче коммитами на ветке задачи; правки — в материале review.";
 const QA_TAIL_CHARS = 300;
 const QA_VERDICTS = ["green", "red", "unconfirmed"];
@@ -90,6 +98,8 @@ Arg: single JSON:
   verification?: [text, …], excluded?: [text, …],
   declareGate?: true (develop: the scope gains declaring \`checks\` in
   dreamteam.json; ignored on review),
+  simple?: true (both modes: the accepted decision that turns on the roles'
+  simple mode, first in accepted_decisions),
   acceptedDecisions?: [text, …] (the human's decisions — the free text beside
   the command, the «решение человека» journal entries → accepted_decisions,
   both modes),
@@ -226,7 +236,7 @@ function compose(args, qa) {
   };
   const verification = textList(args.verification);
   if (verification.length) packet.verification = [...new Set(verification)];
-  const decisions = textList(args.acceptedDecisions);
+  const decisions = [...(args.simple === true ? [SIMPLE_MODE[args.mode]] : []), ...textList(args.acceptedDecisions)];
   if (decisions.length) packet.accepted_decisions = [...new Set(decisions)];
   if (args.mode === "develop") {
     const fixes = [
