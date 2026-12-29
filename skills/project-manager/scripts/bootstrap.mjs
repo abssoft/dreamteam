@@ -40,11 +40,8 @@
 // of another vendor {cli, model, effort, phrase}, the `launch` input of
 // launch-role.mjs. Codex pairs are
 // checked against ~/.codex/models_cache.json: efforts clamp to the model's
-// supported levels; a default absent from a readable cache degrades to
-// model: null (= inherit the session model) with warning_reason
-// "ceiling_not_in_models_cache"; an absent override keeps the value with
-// "override_not_in_models_cache"; an unreadable cache keeps constants as-is.
-// Model and effort are launcher parameters — a request, never a launch gate.
+// supported levels. Missing models block only affected rows. Default
+// Astra 6.3 can use 6.2 when the cache confirms its availability.
 //
 // `run_dir`, `workflow` — the item's workflow directory and this run's
 // directory inside it (see `workflow()` below).
@@ -170,8 +167,9 @@ policy{base, delivery, returns, source}, tracker{declared, kind, prefix, problem
 references{terminology}, references_missing[], models (launch table {model, effort}
 per row: research, research_xs … research_xl, research_ultra, developer_xs …
 developer_xl, developer_ultra, reviewer_depth_1 … reviewer_depth_5, reviewer_ultra),
-spawn_args (ready launcher parameters per launch row, passed verbatim: codex
-{fork_turns, model?, reasoning_effort} — model absent = inherit the session model;
+Blocked rows carry error{code, model}.
+spawn_args (ready launcher parameters per unblocked role row, passed verbatim: codex
+{fork_turns, model, reasoning_effort};
 claude {model}, the effort phrase stays in models; antigravity {Model} — the
 invoke_subagent tier flash | pro | inherit, effort null; a model of another vendor
 {cli, model, effort, phrase} — launched by scripts.launch_role)}.

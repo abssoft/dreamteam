@@ -97,12 +97,22 @@ test('codex default runs developer rows on gpt-6.2-sol then astra by size, resea
     ]);
     assert.deepEqual(result.models.reviewer_ultra, { model: 'gpt-6.3-astra', effort: 'ultra' });
     assert.deepEqual(result.spawn_args.developer_ultra, { fork_turns: 'none', model: 'gpt-6.3-astra', reasoning_effort: 'ultra' });
-    // An override clamps to the model's levels; a default missing from the cache inherits the session model.
+    // An override clamps to the model's levels; a missing default blocks the affected row.
     const clamped = probe({ runtime: 'codex', projectRoot: root, model: 'gpt-5.5', modelsCachePath: cache });
     assert.deepEqual([clamped.models.developer_ultra.effort, clamped.models.developer_m.effort], ['xhigh', 'medium']);
-    const inherited = probe({ runtime: 'codex', projectRoot: root, modelsCachePath: await writeCache(root, [CACHE_MODELS[3]]) });
-    assert.equal(inherited.models.warning_reason, 'ceiling_not_in_models_cache');
-    assert.deepEqual(inherited.spawn_args.developer_ultra, { fork_turns: 'none', reasoning_effort: 'ultra' });
+    const blocked = probe({ runtime: 'codex', projectRoot: root, modelsCachePath: await writeCache(root, [CACHE_MODELS[3]]) });
+    assert.equal(blocked.models.warning_reason, 'ceiling_not_in_models_cache');
+    assert.equal(blocked.spawn_args.developer_ultra, undefined);
+    assert.deepEqual(blocked.models.developer_ultra.error, { code: 'ceiling_not_in_models_cache', model: 'gpt-6.3-astra' });
+    assert.equal(blocked.models.research.error.code, 'ceiling_not_in_models_cache');
+    const fallbackCache = await writeCache(root, [
+      ...CACHE_MODELS.filter((entry) => entry.slug !== 'gpt-6.3-astra'),
+      { slug: 'gpt-6.2-astra', supported_reasoning_levels: levels('medium', 'high', 'xhigh', 'ultra') },
+    ]);
+    const fallback = probe({ runtime: 'codex', projectRoot: root, modelsCachePath: fallbackCache });
+    assert.equal(fallback.models.warning_reason, null);
+    assert.deepEqual(fallback.models.developer_ultra, { model: 'gpt-6.2-astra', effort: 'ultra' });
+    assert.deepEqual(fallback.models.reviewer_depth_5, { model: 'gpt-6.2-astra', effort: 'xhigh' });
     const unknown = probe({ runtime: 'codex', projectRoot: root, model: 'gpt-9-future', modelsCachePath: cache });
     assert.equal(unknown.models.warning_reason, 'override_not_in_models_cache');
     assert.equal(probe({ runtime: 'codex', projectRoot: root, modelsCachePath: join(root, 'absent.json') }).models.reviewer_depth_5.model, 'gpt-6.3-astra');
@@ -137,19 +147,21 @@ test('codex override takes a family alias — the newest selectable model — an
   });
 });
 
-test('antigravity rows are invoke_subagent tiers: flash for small, pro for M–XL and depth 3–4, inherit at depth 5 and ultra', async () => {
+test('antigravity rows are invoke_subagent tiers: flash for small, pro for M–XL and depth 3–4, explicit choice at depth 5 and ultra', async () => {
   await withDir(async (root) => {
     const result = probe({ runtime: 'antigravity', projectRoot: root });
     assert.equal(result.ok, true);
     const tier = (row) => result.models[row].model;
     assert.deepEqual(DEVELOPER_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', 'pro']);
-    assert.deepEqual(REVIEWER_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', 'inherit']);
+    assert.deepEqual(REVIEWER_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', null]);
     assert.deepEqual(RESEARCH_ROWS.map(tier), ['flash', 'flash', 'pro', 'pro', 'pro']);
-    assert.deepEqual(['research', 'research_ultra', 'developer_ultra', 'reviewer_ultra'].map(tier), ['pro', 'inherit', 'inherit', 'inherit']);
+    assert.deepEqual(['research', 'research_ultra', 'developer_ultra', 'reviewer_ultra'].map(tier), ['pro', null, null, null]);
     assert.ok(ROWS.every((row) => result.models[row].effort === null));
-    assert.deepEqual(Object.keys(result.spawn_args).sort(), [...LAUNCH_ROWS].sort());
+    assert.deepEqual(Object.keys(result.spawn_args).sort(), LAUNCH_ROWS.filter((row) => tier(row) !== null).sort());
     assert.deepEqual(result.spawn_args.developer_m, { Model: 'pro' });
-    assert.deepEqual(result.spawn_args.reviewer_ultra, { Model: 'inherit' });
+    assert.equal(result.spawn_args.reviewer_ultra, undefined);
+    assert.equal(result.models.reviewer_ultra.error.code, 'explicit_model_required');
+    assert.deepEqual(probe({ runtime: 'antigravity', projectRoot: root, model: 'inherit' }).spawn_args.reviewer_ultra, { Model: 'inherit' });
     assert.deepEqual(probe({ runtime: 'antigravity', projectRoot: root, model: 'flash' }).spawn_args.developer_xl, { Model: 'flash' });
     await rm(result.run_dir, { recursive: true, force: true });
   });
