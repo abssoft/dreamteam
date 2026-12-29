@@ -18,9 +18,8 @@
 // branch already checked out -> work there; branch exists but is checked out
 // nowhere -> clean primary takes it in place, dirty primary falls back to a
 // dedicated worktree; branch missing -> "develop" creates it, "review" refuses
-// (`review_requires_branch`). The creation base is the synchronized
-// refs/remotes/<remote>/<base> whenever sync succeeded, so a lagging local base
-// can never seed a task branch. Subtask runs (parentKey) first ensure the
+// (`review_requires_branch`). Use only the local base, including unpublished
+// commits, even when the remote has advanced. Subtask runs (parentKey) first ensure the
 // parent branch, then use the parent workspace — the checkout holding <KEY>
 // or <PARENT_KEY>, the primary included — else the dedicated parent worktree,
 // and cut the subtask branch from refs/heads/<parentKey> inside it. The human
@@ -74,7 +73,7 @@ malformed_ls_remote|fetch_failed|reread_mismatch|divergence) — caller blocks.
 ensure — the script owns the whole branch/worktree lifecycle: a checked-out
 branch is reused; an existing branch goes to a clean primary in place (no
 profile worktree block) or a dedicated worktree; a missing branch: "develop"
-creates it from synchronized origin/<base>, "review" refuses
+creates it from local <base> (base_missing if absent), "review" refuses
 (review_requires_branch). parentKey (subtask runs) ensures the parent branch
 first and uses the parent workspace: the checkout holding <KEY> or
 <PARENT_KEY> (the primary included — placement "primary" wins over the
@@ -189,14 +188,16 @@ function worktreePath(toplevel, primaryPath, profile, key) {
   return `${toplevel}-${key}`;
 }
 
-// The base a new branch starts at: the synchronized remote ref whenever this
-// run proved it, otherwise the local branch. Never a bare branch name, so a
-// stale local checkout cannot silently seed the task branch.
-function creationBase(cwd, remote, base, syncResults, remoteConfigured) {
+function localBase(cwd, base) {
+  return branchSha(cwd, base) ? `refs/heads/${base}` : null;
+}
+
+// Resume a published parent when its local branch is absent.
+function existingParent(cwd, remote, base, syncResults, remoteConfigured) {
+  if (branchSha(cwd, base)) return `refs/heads/${base}`;
   if (remoteConfigured && syncResults?.[base]?.error === null && syncResults[base].remote_sha) {
     return `refs/remotes/${remote}/${base}`;
   }
-  if (branchSha(cwd, base)) return `refs/heads/${base}`;
   return null;
 }
 
@@ -254,8 +255,8 @@ function ensureWorkspace({ toplevel, ensure, key, parentKey, base, remote, remot
 
   if (parentKey) {
     const parentBase =
-      creationBase(toplevel, remote, parentKey, syncResults, remoteConfigured) ??
-      creationBase(toplevel, remote, base, syncResults, remoteConfigured);
+      existingParent(toplevel, remote, parentKey, syncResults, remoteConfigured) ??
+      localBase(toplevel, base);
     if (!parentBase) return { ...empty, error: "base_missing" };
     const parentBranch = ensureBranch(toplevel, parentKey, parentBase, actions);
     if (parentBranch.error) return { ...empty, error: parentBranch.error };
@@ -293,7 +294,7 @@ function ensureWorkspace({ toplevel, ensure, key, parentKey, base, remote, remot
   const remoteBranch = trackingSha(toplevel, remote, key);
   const priorRef = branchExists ? `refs/heads/${key}` : remoteBranch ? `refs/remotes/${remote}/${key}` : null;
   const prior = priorRef
-    ? priorCommits(toplevel, priorRef, parentKey ? `refs/heads/${parentKey}` : creationBase(toplevel, remote, base, syncResults, remoteConfigured))
+    ? priorCommits(toplevel, priorRef, parentKey ? `refs/heads/${parentKey}` : localBase(toplevel, base))
     : 0;
 
   if (!branchExists) {
@@ -301,7 +302,7 @@ function ensureWorkspace({ toplevel, ensure, key, parentKey, base, remote, remot
     if (!baseRef) {
       baseRef = remoteBranch
         ? `refs/remotes/${remote}/${key}`
-        : creationBase(toplevel, remote, base, syncResults, remoteConfigured);
+        : localBase(toplevel, base);
     }
     if (!baseRef) return { ...empty, error: "base_missing" };
   }

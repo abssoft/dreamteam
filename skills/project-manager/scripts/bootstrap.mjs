@@ -97,13 +97,10 @@ function branchDeclaresChecks(toplevel, key) {
   }
 }
 
-// The repository's own default branch: origin/HEAD, else main, else master,
-// else the current branch.
+// An absent default must surface as base_missing during preparation.
 function defaultBranch(toplevel) {
-  const head = git(toplevel, ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]);
-  if (head) return head.replace(/^origin\//, "");
   for (const name of ["main", "master"]) if (git(toplevel, ["rev-parse", "--verify", "--quiet", `refs/heads/${name}`]) !== null) return name;
-  return git(toplevel, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  return "main";
 }
 
 function profileReport(toplevel, key) {

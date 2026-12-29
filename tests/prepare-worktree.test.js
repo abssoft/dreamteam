@@ -61,18 +61,38 @@ test('--usage prints the contract; a plain call inspects without mutating', asyn
   });
 });
 
-test('ensure:develop cuts the task branch from the synchronized origin base, never a stale local one', async () => {
+test('ensure:develop cuts the task branch from local main even when origin is ahead', async () => {
   await withRepo(async ({ clone, origin }) => {
     const remoteHead = git(clone, ['ls-remote', origin, 'refs/heads/main']).split('\t')[0];
     assert.notEqual(git(clone, ['rev-parse', 'main']), remoteHead, 'the fixture starts with a stale local main');
     const result = inspect({ repo: clone, key: 'PRJ-1', base: 'main', sync: true, ensure: 'develop' });
     assert.equal(result.prepared.error, null, JSON.stringify(result.prepared));
-    assert.deepEqual([result.prepared.branch, result.prepared.created_branch, result.prepared.head], ['PRJ-1', true, remoteHead]);
+    assert.deepEqual([result.prepared.branch, result.prepared.created_branch, result.prepared.head], ['PRJ-1', true, git(clone, ['rev-parse', 'main'])]);
     assert.equal(result.prepared.prior_commits, 0);
     assert.equal(git(result.prepared.workspace, ['rev-parse', '--abbrev-ref', 'HEAD']), 'PRJ-1');
     const again = inspect({ repo: clone, key: 'PRJ-1', base: 'main', sync: true, ensure: 'develop' });
     assert.deepEqual([again.prepared.created_branch, again.prepared.created_worktree, again.prepared.workspace], [false, false, result.prepared.workspace]);
   }, { stale: true });
+});
+
+test('a new parent and its first child inherit unpublished local commits', async () => {
+  await withRepo(async ({ clone }) => {
+    git(clone, ['commit', '--allow-empty', '-m', 'Local change']);
+    const local = git(clone, ['rev-parse', 'main']);
+    const result = inspect({ repo: clone, parentKey: 'PRJ-1', key: 'PRJ-2', sync: true, ensure: 'develop' });
+    assert.equal(result.prepared.error, null);
+    assert.equal(git(clone, ['rev-parse', 'PRJ-1']), local);
+    assert.equal(result.prepared.head, local);
+  });
+});
+
+test('a remote base alone cannot seed a new task', async () => {
+  await withRepo(async ({ clone }) => {
+    git(clone, ['branch', '-m', 'main', 'other']);
+    const result = inspect({ repo: clone, key: 'PRJ-3', sync: true, ensure: 'develop' });
+    assert.equal(result.prepared.error, 'base_missing');
+    assert.equal(git(clone, ['branch', '--list', 'PRJ-3']), '');
+  });
 });
 
 test('ensure:review refuses to invent a branch; a dirty primary falls back to a dedicated worktree', async () => {
