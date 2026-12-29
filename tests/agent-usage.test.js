@@ -983,6 +983,26 @@ test('Claude failure codes: root_not_found beside the session transcript, logs_n
 
 // --- pricing ----------------------------------------------------------------
 
+test('Codex prices GPT-6.3 Astra at the official standard token rates', async () => {
+  const usage = { input_tokens: 1000, cached_input_tokens: 200, cache_write_input_tokens: 100, output_tokens: 50, total_tokens: 1050 };
+  const sessionsRoot = await makeLogs({
+    'astra.jsonl': [
+      { timestamp: '2026-12-14T10:00:00.000Z', type: 'session_meta', payload: { id: 'astra-pricing' } },
+      codexTurnContext('gpt-6.3-astra'),
+      codexStep(usage, usage, '2026-12-14T10:00:02.000Z')
+    ]
+  });
+  const result = await runCollector({
+    runtime: 'codex', sessionId: 'astra-pricing', full: true,
+    codexRoot: sessionsRoot, codexArchivedRoot: await emptyDir()
+  });
+  assert.equal(result.pricing.status, 'priced');
+  assert.deepEqual(result.cost_breakdown_usd, {
+    uncached_input: 0.0056, cache_read_input: 0.00008,
+    cache_write_input: 0.001, output: 0.002, total: 0.00868
+  });
+});
+
 test('Codex prices GPT-6.1 Sol at the official standard token rates', async () => {
   const usage = { input_tokens: 1000, cached_input_tokens: 200, cache_write_input_tokens: 100, output_tokens: 50, total_tokens: 1050 };
   const sessionsRoot = await makeLogs({

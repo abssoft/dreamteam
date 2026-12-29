@@ -18,26 +18,16 @@
 // developer_xl, developer_ultra, reviewer_depth_1 … reviewer_depth_5,
 // reviewer_ultra). Default models per row (ROW_MODELS: Claude — sonnet up to
 // size M, opus above and for `ультра`, opus for research, sonnet then opus up
-// the review depth; Codex — gpt-6.2-sol for developer XS/S, gpt-6.2-astra above
-// and for `ультра`, gpt-6.1-sol for research, gpt-6.1-terra for review but
-// depth 5, gpt-6.2-astra; Antigravity — the invoke_subagent Model tier, which
+// the review depth; Codex — gpt-6.2-sol for developer XS/S, gpt-6.3-astra above
+// and for `ультра`, gpt-6.2-sol for research, gpt-6.1-terra for review but
+// depth 5, gpt-6.3-astra; Antigravity — the invoke_subagent Model tier, which
 // names no model: flash (Hydrogen High) for developer XS/S, research XS/S and
 // review depth 1–2, pro (Hydrogen XHigh) for M–XL, research M–XL and depth
-// 3–4, inherit — the session's own model — at depth 5 and on every `*_ultra`
-// row; the `*_ultra` rows are the
-// only ones at the top effort, chosen by the `ультра` token alone); an
-// override fills every row verbatim. `spawn_args` — the ready launcher
-// parameters per launch row (every row but research, which the PRD skill
-// launches itself): Codex {fork_turns: "none", model, reasoning_effort} with
-// `model` absent when inherited; Claude {model} — its effort is a prompt
-// phrase, not a launcher parameter, and stays in `models`; Antigravity
-// {Model} — the tier carries the thinking level, so `effort` is null. Codex pairs are
-// checked against ~/.codex/models_cache.json: efforts clamp to the model's
-// supported levels; a default absent from a readable cache degrades to
-// model: null (= inherit the session model) with warning_reason
-// "ceiling_not_in_models_cache"; an absent override keeps the value with
-// "override_not_in_models_cache"; an unreadable cache keeps constants as-is.
-// Model and effort are launcher parameters — a request, never a launch gate.
+// 3–4; depth 5 and ultra require an explicit tier. An override fills every row.
+// Codex efforts clamp to the model's supported levels in a readable cache.
+// Astra 6.3 defaults fall back to Astra 6.2 when only 6.2 is listed. A model
+// missing from a readable cache blocks its row. Without a cache, the launcher
+// checks the explicit model. Blocked rows have error details and no launch args.
 //
 // `run_dir`, `workflow` — the item's workflow directory and this run's
 // directory inside it (see `workflow()` below).
@@ -63,12 +53,12 @@ import { LOCAL_DIR, ignored, loadEnvironment } from "./lib/profile.mjs";
 const ROLES = ["product-technologist", "software-developer", "qa-engineer", "code-reviewer", "project-manager"];
 
 // Role-model policy: one default model per launch row. Development runs at the
-// task size: Codex gpt-6.2-sol then gpt-6.2-astra, Claude sonnet then opus, the thinking
+// task size: Codex gpt-6.2-sol then gpt-6.3-astra, Claude sonnet then opus, the thinking
 // level rising with the size; the top effort is reserved for the `*_ultra`
 // rows. The PRD research children (rows `research` for an unsettled size —
 // medium — and `research_<size>`) run on that coding model — a weaker rung
 // fabricated paths in practice. Review runs at the depth review-pack --check
-// reports: 1 buys the cheapest pair, 5 the priciest; Codex reaches gpt-6.2-astra
+// reports: 1 buys the cheapest pair, 5 the priciest; Codex reaches gpt-6.3-astra
 // only at 5. Fable stays off the Claude table deliberately: an unproven
 // upgrade over opus for this work.
 const ROW_MODELS = Object.freeze({
@@ -103,21 +93,20 @@ const ROW_MODELS = Object.freeze({
     research_ultra: "gpt-6.2-sol",
     developer_xs: "gpt-6.2-sol",
     developer_s: "gpt-6.2-sol",
-    developer_m: "gpt-6.2-astra",
-    developer_l: "gpt-6.2-astra",
-    developer_xl: "gpt-6.2-astra",
-    developer_ultra: "gpt-6.2-astra",
+    developer_m: "gpt-6.3-astra",
+    developer_l: "gpt-6.3-astra",
+    developer_xl: "gpt-6.3-astra",
+    developer_ultra: "gpt-6.3-astra",
     reviewer_depth_1: "gpt-6.1-terra",
     reviewer_depth_2: "gpt-6.1-terra",
     reviewer_depth_3: "gpt-6.1-terra",
     reviewer_depth_4: "gpt-6.1-terra",
-    reviewer_depth_5: "gpt-6.2-astra",
-    reviewer_ultra: "gpt-6.2-astra",
+    reviewer_depth_5: "gpt-6.3-astra",
+    reviewer_ultra: "gpt-6.3-astra",
   }),
   // invoke_subagent takes a tier, not a model id: flash_lite is Gemini 3.5
   // Flash-Lite, flash and pro are Hydrogen at High and XHigh thinking, and
-  // inherit is the model the user chose for the session — the only way to
-  // Neon or Carbon.
+  // inherit is available only as an explicit override.
   antigravity: Object.freeze({
     research: "pro",
     research_xs: "flash",
@@ -125,19 +114,19 @@ const ROW_MODELS = Object.freeze({
     research_m: "pro",
     research_l: "pro",
     research_xl: "pro",
-    research_ultra: "inherit",
+    research_ultra: null,
     developer_xs: "flash",
     developer_s: "flash",
     developer_m: "pro",
     developer_l: "pro",
     developer_xl: "pro",
-    developer_ultra: "inherit",
+    developer_ultra: null,
     reviewer_depth_1: "flash",
     reviewer_depth_2: "flash",
     reviewer_depth_3: "pro",
     reviewer_depth_4: "pro",
-    reviewer_depth_5: "inherit",
-    reviewer_ultra: "inherit",
+    reviewer_depth_5: null,
+    reviewer_ultra: null,
   }),
 });
 
@@ -230,33 +219,34 @@ export function resolveModels(runtime, override, modelsCachePath) {
 
   for (const [row, requested] of Object.entries(efforts)) {
     let model = override ?? ROW_MODELS[runtime][row];
-    let levels = null;
-    if (cache !== null && cache.has(model)) {
-      levels = cache.get(model);
-    } else if (cache !== null && override) {
-      warning = "override_not_in_models_cache";
-    } else if (cache !== null) {
-      // The default is missing from the cache: inherit the session model.
-      if (!row.startsWith("research")) warning = "ceiling_not_in_models_cache";
-      model = null;
+    if (!override && cache !== null && model === "gpt-6.3-astra" && !cache.has(model) && cache.has("gpt-6.2-astra")) {
+      model = "gpt-6.2-astra";
     }
+    const error = model === null ? "explicit_model_required"
+      : cache !== null && !cache.has(model)
+        ? override ? "override_not_in_models_cache" : "ceiling_not_in_models_cache"
+        : null;
+    if (error) {
+      warning = error;
+      rows[row] = { model: null, effort: null, error: { code: error, model } };
+      continue;
+    }
+    const levels = cache?.get(model);
     rows[row] = { model, effort: levels ? clampEffort(requested, levels) : requested };
   }
   return { source, warning_reason: warning, ...rows };
 }
 
-// The launcher parameters the role passes verbatim, one object per row it
-// launches itself — copying a ready object leaves nothing to omit. An
-// inherited model (null) is an absent key, never `model: null`.
+// Only unblocked role rows get launcher parameters.
 export function spawnArgs(runtime, models) {
   const args = {};
   for (const row of Object.keys(EFFORTS[runtime])) {
     if (row.startsWith("research")) continue;
     const { model, effort } = models[row];
-    const withModel = model === null ? {} : { model };
+    if (model === null) continue;
     args[row] = runtime === "codex"
-      ? { fork_turns: "none", ...withModel, reasoning_effort: effort }
-      : runtime === "antigravity" ? { Model: model ?? "inherit" } : withModel;
+      ? { fork_turns: "none", model, reasoning_effort: effort }
+      : runtime === "antigravity" ? { Model: model } : { model };
   }
   return args;
 }
@@ -360,8 +350,9 @@ policy{base, delivery, returns, source}, tracker{declared, kind, prefix, problem
 references{terminology}, references_missing[], models (launch table {model, effort}
 per row: research, research_xs … research_xl, research_ultra, developer_xs …
 developer_xl, developer_ultra, reviewer_depth_1 … reviewer_depth_5, reviewer_ultra),
-spawn_args (ready launcher parameters per launch row, passed verbatim: codex
-{fork_turns, model?, reasoning_effort} — model absent = inherit the session model;
+Blocked rows carry error{code, model}.
+spawn_args (ready launcher parameters per unblocked role row, passed verbatim: codex
+{fork_turns, model, reasoning_effort};
 claude {model}, the effort phrase stays in models; antigravity {Model} — the
 invoke_subagent tier flash | pro | inherit, effort null)}.
 ok:false codes: bad_args | bootstrap_error.
