@@ -252,9 +252,6 @@ export function resolveModels(runtime, override, modelsCachePath) {
     let model = pick?.model ?? ROW_MODELS[vendor][row];
     if (vendor === "claude" && pick?.effort) requested = clampEffort(pick.effort, CLAUDE_EFFORTS);
     if (vendor === "antigravity") requested = null;
-    if (!pick && vendor === "codex" && model === "gpt-6.3-astra" && cache && !cache.has(model) && cache.has("gpt-6.2-astra")) {
-      model = "gpt-6.2-astra";
-    }
     const missing = vendor === "codex" && cache && !cache.has(model);
     if (missing || (!pick && vendor === "antigravity" && model === "inherit")) {
       const code = missing ? (pick ? "override_not_in_models_cache" : "ceiling_not_in_models_cache") : "explicit_model_required";

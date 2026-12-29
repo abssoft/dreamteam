@@ -40,8 +40,7 @@
 // of another vendor {cli, model, effort, phrase}, the `launch` input of
 // launch-role.mjs. Codex pairs are
 // checked against ~/.codex/models_cache.json: efforts clamp to the model's
-// supported levels. Missing models block only affected rows. Default
-// Astra 6.3 can use 6.2 when the cache confirms its availability.
+// supported levels. Missing models block only affected rows.
 //
 // `run_dir`, `workflow` — the item's workflow directory and this run's
 // directory inside it (see `workflow()` below).

@@ -105,14 +105,14 @@ test('codex default runs developer rows on gpt-6.2-sol then astra by size, resea
     assert.equal(blocked.spawn_args.developer_ultra, undefined);
     assert.deepEqual(blocked.models.developer_ultra.error, { code: 'ceiling_not_in_models_cache', model: 'gpt-6.3-astra' });
     assert.equal(blocked.models.research.error.code, 'ceiling_not_in_models_cache');
-    const fallbackCache = await writeCache(root, [
+    const olderCache = await writeCache(root, [
       ...CACHE_MODELS.filter((entry) => entry.slug !== 'gpt-6.3-astra'),
       { slug: 'gpt-6.2-astra', supported_reasoning_levels: levels('medium', 'high', 'xhigh', 'ultra') },
     ]);
-    const fallback = probe({ runtime: 'codex', projectRoot: root, modelsCachePath: fallbackCache });
-    assert.equal(fallback.models.warning_reason, null);
-    assert.deepEqual(fallback.models.developer_ultra, { model: 'gpt-6.2-astra', effort: 'ultra' });
-    assert.deepEqual(fallback.models.reviewer_depth_5, { model: 'gpt-6.2-astra', effort: 'xhigh' });
+    const older = probe({ runtime: 'codex', projectRoot: root, modelsCachePath: olderCache });
+    assert.equal(older.models.developer_ultra.error.model, 'gpt-6.3-astra');
+    assert.equal(older.spawn_args.developer_ultra, undefined);
+    assert.equal(older.spawn_args.reviewer_depth_5, undefined);
     const unknown = probe({ runtime: 'codex', projectRoot: root, model: 'gpt-9-future', modelsCachePath: cache });
     assert.equal(unknown.models.warning_reason, 'override_not_in_models_cache');
     assert.equal(probe({ runtime: 'codex', projectRoot: root, modelsCachePath: join(root, 'absent.json') }).models.reviewer_depth_5.model, 'gpt-6.3-astra');
