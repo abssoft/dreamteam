@@ -12,7 +12,7 @@
 //   --plan --base <ref> [--out <dir>] [--id <slug>] [--skip=rules]
 //       → {ok, plan, spec, base, head, merge_base, files, checks,
 //          not_runnable: [{command, reason}], rules_routes}
-//   --run --spec <path> [--exec <prefix>] [--add <command>]… [--drop <id,id>]
+//   --run --spec <path> [--exec <prefix>] [--add <command>]… [--drop <id,id>] [--skip-unauthorized <id>]…
 //         [--timeout-ms <n>]
 //       → {ok, results, executor: {status: host|ok|mismatch|failed, detail?},
 //          checks, pid?}
@@ -46,7 +46,7 @@
 //   skipped_count: their total when the list is cut, else the runner's own
 //   total from its summary line where no JUnit was read; neither changes a
 //   status. verdict: red when any item failed; unconfirmed when none failed
-//   and any is broken, or when nothing passed, failed or broke over a change
+//   and any is broken or lacks authorization, or when nothing passed, failed or broke over a change
 //   that is not prose only — .md, .mdx, .rst, .adoc (obstacle `gate: no check
 //   ran over the change`); green otherwise.
 // ok:false codes: bad_args | not_a_git_repository | base_ref_not_found |
@@ -96,14 +96,14 @@ const OUTPUT_PATH = /(?:^|[\s:"'(\[=])((?:\.{0,2}\/)?[A-Za-z0-9_@.-]+(?:\/[A-Za-
 const USAGE = `qa-run.mjs — the mechanical half of the gate, for the qa-engineer role.
   node qa-run.mjs --plan --base <ref> [--out <dir>] [--id <slug>] [--skip=rules]
       derive the checks at the width of the diff, write the plan and the spec
-  node qa-run.mjs --run --spec <path> [--exec <prefix>] [--add <command>]… [--drop <ids>] [--timeout-ms <n>]
+  node qa-run.mjs --run --spec <path> [--exec <prefix>] [--add <command>]… [--drop <ids>] [--skip-unauthorized <id>]… [--timeout-ms <n>]
       apply the executor and the rules' commands, prove the executor sees this
       workspace, start checks-run.mjs detached
   node qa-run.mjs --report --results <path> [--baseline <id>=<evidence>]… [--timeout <s>] [--out <path>]
       wait for the runner, attribute failures, write the QA result file
 Plan: <qa_plan> with attention, workspace, files, checks, rules. A \`checks\` list in
 dreamteam.json at the repository root is the whole gate: it replaces the derived checks.
-Spec: {cwd, results, exec, base, head, merge_base, changed_paths, declared?, checks[]}. Result: {kind: qa_result, workspace,
+Spec: {cwd, results, exec, base, head, merge_base, changed_paths, declared?, unauthorized?, checks[]}. Result: {kind: qa_result, workspace,
 executor, gate profile|derived, verdict green|red|unconfirmed, checks[{id, tool, command, ran, width, source,
 status passed|failed|broken|skipped, reason?, attribution?, exit, seconds, log, tail,
 skipped_cases?[{file, name}] (first 20), skipped_count? (total)}], obstacles[], summary}.
@@ -136,7 +136,7 @@ function section(name, body, attrs = {}) {
 }
 
 function parseArgs(argv) {
-  const opts = { mode: null, base: null, out: null, id: null, skip: null, spec: null, exec: null, add: [], drop: [], timeoutMs: null, results: null, baseline: [], timeout: WAIT_SECONDS };
+  const opts = { mode: null, base: null, out: null, id: null, skip: null, spec: null, exec: null, add: [], drop: [], unauthorized: [], timeoutMs: null, results: null, baseline: [], timeout: WAIT_SECONDS };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     const next = () => { i += 1; return argv[i]; };
@@ -150,6 +150,7 @@ function parseArgs(argv) {
     else if (arg === "--exec") opts.exec = next();
     else if (arg === "--add") opts.add.push(next());
     else if (arg === "--drop") opts.drop.push(...String(next() ?? "").split(",").map((id) => id.trim()).filter(Boolean));
+    else if (arg === "--skip-unauthorized") opts.unauthorized.push(next());
     else if (arg === "--timeout-ms") opts.timeoutMs = Number(next());
     else if (arg === "--results") opts.results = next();
     else if (arg === "--baseline") opts.baseline.push(next());
@@ -425,10 +426,24 @@ function run(opts) {
   if (!isText(spec.cwd) || !Array.isArray(spec.checks) || !Array.isArray(spec.changed_paths)) fail("bad_spec", "spec needs cwd, changed_paths and checks[] — write it with --plan");
   const bad = opts.add.filter((command) => !isText(command) || NOT_A_COMMAND.test(command) || MUTATING.test(command));
   if (bad.length) fail("not_a_command", bad.map((command) => `${JSON.stringify(command)}: prose, a placeholder, or a command that rewrites files`));
+  // A retry may repeat --add. Reserve skipped commands and ids until a fresh plan.
+  const known = [...spec.checks, ...(spec.unauthorized ?? [])];
+  let nextRule = 1;
+  for (const { id } of known) {
+    if (/^r\d+$/.test(id)) nextRule = Math.max(nextRule, Number(id.slice(1)) + 1);
+  }
   if (opts.drop.length) spec.checks = spec.checks.filter((check) => !opts.drop.includes(check.id));
   for (const command of opts.add) {
-    if (spec.checks.some((check) => check.command === command)) continue;
-    spec.checks.push({ id: `r${spec.checks.filter((check) => /^r\d+$/.test(check.id)).length + 1}`, tool: "rules", command, scope: "none", width: "as the rules state", source: "repository rules" });
+    if (spec.checks.some((check) => check.command === command) || spec.unauthorized?.some((check) => check.command === command)) continue;
+    spec.checks.push({ id: `r${nextRule++}`, tool: "rules", command, scope: "none", width: "as the rules state", source: "repository rules" });
+  }
+  // Keep the evidence in the spec, out of the executable list sent to the runner.
+  for (const id of opts.unauthorized) {
+    if (spec.unauthorized?.some((item) => item.id === id)) continue;
+    const index = spec.checks.findIndex((item) => item.id === id);
+    if (index < 0) fail("bad_args", `--skip-unauthorized: unknown check ${id}`);
+    const [item] = spec.checks.splice(index, 1);
+    (spec.unauthorized ??= []).push(item);
   }
   if (isText(opts.exec)) spec.exec = opts.exec.trim();
   if (Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0) spec.timeout_ms = opts.timeoutMs;
@@ -608,12 +623,15 @@ async function report(opts) {
     }
     return row;
   });
+  for (const { id, tool, command, scope, width, source } of spec.unauthorized ?? []) {
+    checks.push({ id, tool, command, scope, width, source, ran: null, status: "skipped", reason: "requires human authorization", exit: null, seconds: 0, log: null, tail: "" });
+  }
   const count = (status) => checks.filter((item) => item.status === status).length;
   const summary = { passed: count("passed"), failed: count("failed"), broken: count("broken"), skipped: count("skipped") };
   // A gate where nothing ran is not a green one — unless the change is documentation only.
   const empty = summary.passed + summary.failed + summary.broken === 0 && !(changed.length && changed.every((path) => PROSE_PATH.test(path)));
-  const verdict = summary.failed ? "red" : summary.broken || empty ? "unconfirmed" : "green";
-  const obstacles = [...new Set(checks.filter((item) => item.status === "broken").map((item) => `${item.id}: ${item.reason ?? "did not run"}`))];
+  const verdict = summary.failed ? "red" : summary.broken || summary.skipped || empty ? "unconfirmed" : "green";
+  const obstacles = [...new Set(checks.filter((item) => item.status === "broken" || item.status === "skipped").map((item) => `${item.id}: ${item.reason ?? "did not run"}`))];
   if (empty) obstacles.push("gate: no check ran over the change");
   const id = basename(resultsPath).replace(/^qa-checks-/, "").replace(/-results\.json$/, "");
   const target = isText(opts.out) ? resolve(opts.out) : join(dirname(resultsPath), `qa-result-${id}.json`);

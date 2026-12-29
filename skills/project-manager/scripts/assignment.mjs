@@ -12,6 +12,7 @@
 //    verification?: [text, …], excluded?: [text, …],
 //    declareGate?: true (develop, modifier `гейт`: the scope gains declaring
 //    the project's QA gate — `checks` in dreamteam.json; ignored on review),
+//    batch?: true (both modes: local QA authority and test-only skips),
 //    simple?: true (both modes, modifiers `проще` and `просто`: the accepted
 //    decision that turns on the roles' simple mode, first in the list),
 //    acceptedDecisions?: [text, …] (the human's decisions: the free text beside
@@ -49,7 +50,7 @@
 //               executor_broken: the file's executor.status is neither "ok"
 //               nor "host" (obstacles then open with `executor: <detail>`
 //               unless a broken check already names it),
-//               or every check is broken without having run (a baseline
+//               or every non-skipped check is broken without having run (a baseline
 //               item, an exit 0 or an empty test selection ran in the
 //               environment)
 //   ok:false → {ok, code, detail?}: bad_args | validator_missing |
@@ -85,6 +86,8 @@ const SIMPLE_MODE = Object.freeze({
   develop: "режим «проще»: построить наименьшее решение, которое полностью закрывает задачу, без задела на следующие шаги; новый файл, класс или слой — только когда без него нельзя; упрощение с известным потолком предпочтительно, пока нагрузка под ним, потолок назвать в комментарии; критерии приемки, вызывающий код, тесты, проверки ввода, безопасность и защита данных не урезаются; перед сдачей убрать из диффа всё, без чего задача решена; `why` закончить строкой «Не сделано: …»",
   review: "режим «проще»: принято наименьшее решение без задела на следующие шаги; упрощение с названным в комментарии потолком — не дефект, пока нагрузка под ним; лишний код — дефект, как обычно",
 });
+// Both roles need the same verification boundary, including on fixes and repeat reviews.
+const BATCH_DECISION = "Подряд: если пользователь явно не ограничил проверки, разрешена автоматизация локального браузера для QA проекта. При нехватке прав только на тест отметить SKIP с причиной и продолжить. Сам пропуск не является дефектом или подтверждением покрытия. Реальные дефекты и падения требуют исправления.";
 const RETRY_NOTE = "В рабочем дереве уже лежит предыдущая попытка по этой задаче коммитами на ветке задачи; правки — в материале review.";
 const QA_TAIL_CHARS = 300;
 const QA_VERDICTS = ["green", "red", "unconfirmed"];
@@ -98,6 +101,7 @@ Arg: single JSON:
   verification?: [text, …], excluded?: [text, …],
   declareGate?: true (develop: the scope gains declaring \`checks\` in
   dreamteam.json; ignored on review),
+  batch?: true (both modes: local QA authority and test-only skips),
   simple?: true (both modes: the accepted decision that turns on the roles'
   simple mode, first in accepted_decisions),
   acceptedDecisions?: [text, …] (the human's decisions — the free text beside
@@ -129,7 +133,7 @@ roles' result-<id>.json files named by their envelopes.
 Output: one JSON line {ok, path, assignment_id, role, qa?}; review with
 qaResultPath adds qa{verdict, obstacles[], executor_broken} — executor_broken:
 executor.status outside ok|host (obstacles then open with executor: <detail>),
-or every check broken without having run (a baseline item, an exit 0 or an
+or every non-skipped check broken without having run (a baseline item, an exit 0 or an
 empty test selection ran in the environment).
 ok:false codes: bad_args | validator_missing | qa_result_invalid (not a QA
 result file) | qa_red (review on verdict red — return to Development) |
@@ -236,7 +240,11 @@ function compose(args, qa) {
   };
   const verification = textList(args.verification);
   if (verification.length) packet.verification = [...new Set(verification)];
-  const decisions = [...(args.simple === true ? [SIMPLE_MODE[args.mode]] : []), ...textList(args.acceptedDecisions)];
+  const decisions = [
+    ...(args.simple === true ? [SIMPLE_MODE[args.mode]] : []),
+    ...(args.batch === true ? [BATCH_DECISION] : []),
+    ...textList(args.acceptedDecisions),
+  ];
   if (decisions.length) packet.accepted_decisions = [...new Set(decisions)];
   if (args.mode === "develop") {
     const fixes = [
@@ -287,7 +295,7 @@ function readQa(path) {
 // executor no broken check names yet opens the obstacles, since a gate with no
 // checks lists none.
 function qaSummary(result) {
-  const checks = Array.isArray(result.checks) ? result.checks : [];
+  const checks = Array.isArray(result.checks) ? result.checks.filter((item) => item?.status !== "skipped") : [];
   const notRun = (item) => item?.status === "broken" && item.attribution !== "baseline" && item.exit !== 0 && !/^no test selected/.test(item.reason ?? "");
   const executorDead = !EXECUTOR_ALIVE.includes(result.executor?.status);
   const executorBroken = executorDead || (checks.length > 0 && checks.every(notRun));

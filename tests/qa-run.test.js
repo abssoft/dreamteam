@@ -339,6 +339,42 @@ test('checks of .dreamteam/local.json in the primary checkout replace the commit
   assert.equal(run(dir, ['--plan', '--base', 'main', '--out', out]).json.code, 'bad_profile');
 });
 
+test('unauthorized tests never execute, remain visible and cannot mask a failure', async () => {
+  const dir = await repo();
+  const out = await mkdtemp(join(tmpdir(), 'qa-authorization-'));
+  for (const [id, other, verdict] of [['alone', [], 'unconfirmed'], ['mixed', ['true'], 'unconfirmed'], ['red', ['false'], 'red']]) {
+    await writeFile(join(dir, 'dreamteam.json'), JSON.stringify({ version: 1, checks: ['touch forbidden', ...other] }));
+    const { json: plan } = run(dir, ['--plan', '--base', 'main', '--out', out, '--id', id]);
+    const args = ['--run', '--spec', plan.spec, '--skip-unauthorized'];
+    assert.equal(run(dir, [...args, 'unknown']).json.code, 'bad_args');
+    const { json: started } = run(dir, [...args, 'p1']);
+    const { json: report } = run(dir, ['--report', '--results', started.results, '--timeout', '30']);
+    const result = JSON.parse(await readFile(report.result, 'utf8'));
+    assert.equal(result.verdict, verdict);
+    assert.equal(result.summary.skipped, 1);
+    assert.equal(result.summary.passed, id === 'mixed' ? 1 : 0);
+    assert.equal(result.checks.find(item => item.id === 'p1').ran, null);
+    assert.ok(result.obstacles.includes('p1: requires human authorization'));
+    await assert.rejects(readFile(join(dir, 'forbidden')), { code: 'ENOENT' });
+  }
+});
+
+test('retrying a spec preserves authorization skips and keeps their ids reserved', async () => {
+  const dir = await repo();
+  const out = await mkdtemp(join(tmpdir(), 'qa-retry-'));
+  await writeFile(join(dir, 'dreamteam.json'), JSON.stringify({ version: 1, checks: ['true'] }));
+  const { json: plan } = run(dir, ['--plan', '--base', 'main', '--out', out, '--id', 'retry']);
+  const args = ['--run', '--spec', plan.spec, '--add', 'touch forbidden'];
+  for (const extra of [['--skip-unauthorized', 'r1'], ['--add', 'echo allowed']]) {
+    const { json: started } = run(dir, [...args, ...extra]);
+    const { json: report } = run(dir, ['--report', '--results', started.results, '--timeout', '30']);
+    const result = JSON.parse(await readFile(report.result, 'utf8'));
+    await assert.rejects(readFile(join(dir, 'forbidden')), { code: 'ENOENT' });
+    assert.deepEqual(result.checks.filter(item => item.id === 'r1').map(item => item.status), ['skipped']);
+    assert.equal(result.summary.passed, extra[0] === '--add' ? 2 : 1);
+  }
+});
+
 test('--run refuses prose and rewrites, applies additions and drops, and --report attributes and settles the verdict', async () => {
   const dir = await repo();
   const out = join(dir, '..', `qa-out-${Date.now()}`);

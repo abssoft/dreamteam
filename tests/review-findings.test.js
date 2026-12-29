@@ -232,6 +232,18 @@ test('a plausible P1 of the gate does not hold a done review', async () => {
   assert.deepEqual(fixIds(done.json.required_fixes), []);
 });
 
+test('a skipped test keeps its authorization gap through review without demanding a fix', async () => {
+  const check = { id: 'p1', command: 'npm run smoke', status: 'skipped', reason: 'requires human authorization' };
+  const { call } = await review('review-skip', { checks: [check], gate: { verdict: 'unconfirmed' } });
+  call('covered', '--item', 'src/totals.js', '--status', 'reviewed', '--evidence', 'прочитан');
+  closePhases(call);
+  const done = call('summary', '--status', 'done', '--summary', 'Гейт не подтверждён.', '--verdict', 'Правок нет.');
+  assert.equal(done.code, 0, JSON.stringify(done.json));
+  const result = JSON.parse(await readFile(done.json.deliverable.content.path, 'utf8'));
+  assert.deepEqual(result.required_fixes, []);
+  assert.deepEqual(result.verification, [{ command: check.command, status: 'skipped', evidence: 'по результату QA — requires human authorization' }]);
+});
+
 test('a gate that selected no check still answers in verification, so the review can close', async () => {
   for (const [gate, item] of [
     [{}, { command: 'qa_result', status: 'skipped', evidence: 'по результату QA: проверок нет' }],
