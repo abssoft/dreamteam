@@ -37,7 +37,9 @@ async function withProject(fn) {
 
 test('a delivered item leaves the store only when the base holds it, stays readable, and reopens on a write', async () => {
   await withProject(({ root, repo, bare, store, call }) => {
-    call('create', { title: 'Родитель' });
+    const description = join(root, 'description.md');
+    fs.writeFileSync(description, '🖼️ Макет: shot.png — preview');
+    call('create', { title: 'Родитель', description });
     call('create', { title: 'Часть', parent: 'PRJ-1' });
     call('create', { title: 'Другая' });
     fs.writeFileSync(join(root, 'shot.png'), 'png');
@@ -129,16 +131,24 @@ test('mode documents under delivery branch leaves the base alone and keeps the i
 });
 
 test('a later archive keeps the documents the base already holds', async () => {
-  await withProject(({ root, repo, call }) => {
+  await withProject(({ root, repo, store, call }) => {
     const archive = (name) => { call('archive', { workspace: join(root, name) }); deliver({ mode: 'documents', workspace: repo, source: join(root, name), base: 'main' }); call('archive', { workspace: null }); };
     fs.writeFileSync(join(root, 'shot[1].png'), 'png');
-    call('create', { title: 'Первая' });
+    const description = join(root, 'description.md');
+    fs.writeFileSync(description, '🖼️ Макет: shot[1].png — preview');
+    call('create', { title: 'Первая', description });
     call('attach', { key: 'PRJ-1', files: [join(root, 'shot[1].png')] });
+    const sources = ['brief.pdf', 'input.docx', 'data.xlsx', 'photo.png', 'source.zip'];
+    for (const name of sources) fs.writeFileSync(join(root, name), name);
+    call('attach', { key: 'PRJ-1', files: sources.map((name) => join(root, name)) });
     call('close', { key: 'PRJ-1' });
     archive('a');
     call('create', { title: 'Вторая' });
     call('close', { key: 'PRJ-2' });
     archive('b');
+    for (const name of sources) {
+      assert.equal(fs.readFileSync(join(store, 'PRJ-1.attachments', name), 'utf8'), name);
+    }
     assert.equal(git(repo, ['ls-files', 'docs/prd']), 'docs/prd/PRJ-1.attachments/shot[1].png\ndocs/prd/PRJ-1.md\ndocs/prd/PRJ-2.md');
   });
 });

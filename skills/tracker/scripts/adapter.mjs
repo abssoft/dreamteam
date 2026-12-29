@@ -18,7 +18,7 @@
 // ok:true, exit 1 on ok:false (nothing changed).
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -389,11 +389,17 @@ function baseRefs() {
 const archivedBlobs = (ref) => new Map(git(["ls-tree", "-r", "-z", ref, "--", `${ARCHIVE}/`]).split("\0").filter(Boolean)
   .map((line) => { const [meta, path] = line.split("\t"); return [path, meta.split(" ")[2]]; }));
 
-// The item's files as archive paths: its Markdown and every attachment.
-function filesOf(dir, key) {
+// Only design previews named in the description belong in Git.
+function filesOf(dir, { key, description }) {
   const attachments = attachmentsPath(dir, key);
+  const mockups = new Set(Array.from(
+    description.matchAll(/🖼️?[ \t]*Макет:[ \t]*`?([^\s/\\`]+\.(?:png|jpe?g|webp|gif|avif))(?=`|\s|$)/giu),
+    (match) => match[1],
+  ));
   const names = existsSync(attachments)
-    ? readdirSync(attachments, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath ?? entry.path, entry.name))
+    ? readdirSync(attachments, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && mockups.has(entry.name))
+      .map((entry) => join(attachments, entry.name))
     : [];
   return [itemPath(dir, key), ...names].map((path) => ({ path, archived: `${ARCHIVE}/${relative(dir, path).split(sep).join("/")}` }));
 }
@@ -418,16 +424,18 @@ function archiveOp(root, input) {
     const leaving = [];
     const copying = [];
     for (const item of settled) {
-      const files = filesOf(root, item.key);
+      const files = filesOf(root, item);
       // The primary must show the same bytes too, or the reads would turn stale.
-      if (files.every(({ path, archived }) => holds(path, archived) && holds(join(repo, archived), archived))) leaving.push(item.key);
+      if (files.every(({ path, archived }) => holds(path, archived) && holds(join(repo, archived), archived))) leaving.push({ key: item.key, files });
       else if (input.workspace != null && (!isText(input.key) || item.key === input.key || item.fields.parent === input.key)) copying.push({ key: item.key, files });
     }
     const conflicts = copying.flatMap(({ files }) => files).filter(({ path, archived }) => uncommitted(input.workspace, path, archived)).map(({ archived }) => archived);
     if (conflicts.length) refuse("workspace_conflict", conflicts);
-    for (const key of leaving) {
+    for (const { key, files } of leaving) {
       rmSync(itemPath(root, key));
-      rmSync(attachmentsPath(root, key), { recursive: true, force: true });
+      for (const { path } of files.slice(1)) rmSync(path);
+      const dir = attachmentsPath(root, key);
+      if (existsSync(dir) && !readdirSync(dir).length) rmdirSync(dir);
     }
     const paths = [];
     for (const { files } of copying) {
@@ -437,7 +445,7 @@ function archiveOp(root, input) {
         paths.push(archived);
       }
     }
-    return { ok: true, copied: copying.map(({ key }) => key), paths, removed: leaving, malformed };
+    return { ok: true, copied: copying.map(({ key }) => key), paths, removed: leaving.map(({ key }) => key), malformed };
   });
 }
 
