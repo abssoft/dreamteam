@@ -133,7 +133,7 @@ export function changedLineMap(diffText) {
 // A renamed file's lines land under its new path, a deleted file's under its
 // old one.
 function lineMap(manifest) {
-  return changedLineMap(git(manifest.root, ["diff", "-U0", "-M", `${manifest.base}..${manifest.head}`]) ?? "");
+  return changedLineMap(git(manifest.root, ["-c", "core.quotepath=false", "diff", "-U0", "-M", `${manifest.base}..${manifest.head}`]) ?? "");
 }
 
 const compress = (numbers) => {

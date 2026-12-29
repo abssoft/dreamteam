@@ -82,7 +82,10 @@ function doneReviewProblems(result) {
     }
     for (const finding of findings.filter(isPlainObject)) {
       if (!isText(finding.path) || /^verification(?:\/|$)/.test(finding.category ?? "")) continue;
-      const source = git(["show", `${manifest.head}:${finding.path}`]) ?? git(["show", `${manifest.base}:${finding.path}`]);
+      const sourcePath = finding.deleted ? (manifest.renames?.[finding.path] ?? finding.path) : finding.path;
+      const primaryRevision = finding.deleted ? manifest.base : manifest.head;
+      const secondaryRevision = finding.deleted ? manifest.head : manifest.base;
+      const source = git(["show", `${primaryRevision}:${sourcePath}`]) ?? git(["show", `${secondaryRevision}:${finding.path}`]);
       if (source === null || finding.line > source.split("\n").length) problems.push(`${finding.id}: coordinates outside reviewed source`);
     }
   }

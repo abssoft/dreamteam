@@ -247,13 +247,16 @@ const bullets = (items) => items.map((item) => `- ${item}`).join("\n");
 
 export function parseNameStatus(text) {
   const files = [];
-  for (const line of (text ?? "").split("\n")) {
-    if (!line.trim()) continue;
-    const parts = line.split("\t");
-    const status = parts[0][0];
-    const path = parts[parts.length - 1];
+  const parts = (text ?? "").split("\0");
+  for (let index = 0; index < parts.length;) {
+    const record = parts[index++];
+    if (!record) continue;
+    const status = record[0];
+    const from = status === "R" || status === "C" ? parts[index++] : null;
+    const path = parts[index++];
+    if (!path) continue;
     const entry = { status, path };
-    if ((status === "R" || status === "C") && parts.length >= 3) entry.from = parts[1];
+    if (from) entry.from = from;
     files.push(entry);
   }
   return files;
@@ -294,7 +297,7 @@ function riskHits(narrowDiff, files) {
 
 function widestDiff(range, cwd, budget, narrow, paths) {
   for (const context of DIFF_WIDTHS) {
-    const text = context === 0 ? narrow : (git(["diff", `-U${context}`, range, "--", ...paths], cwd) ?? "");
+    const text = context === 0 ? narrow : (git(["-c", "core.quotepath=false", "diff", `-U${context}`, range, "--", ...paths], cwd) ?? "");
     if (text.length <= budget) return { text, context, cut: false, hidden: [] };
   }
   const hidden = [];
@@ -602,7 +605,7 @@ function main() {
   })]);
   const priorMatches = prior?.version === 1 && prior.root === root && prior.input_hash === inputHash && prior.policy_hash === policyHash && prior.assignment_id === priorResult?.assignment_id;
 
-  const files = parseNameStatus(git(["diff", "--name-status", range], cwd));
+  const files = parseNameStatus(git(["diff", "--name-status", "-z", range], cwd));
   let reviewKind = previousReview ? "fix_delta" : "full";
   if (prior && mergeBase === prior.head && !priorMatches) fail("review_state_mismatch", "task or rules changed since the previous review; prepare a fresh full review");
   if (files.length === 0) {
@@ -615,8 +618,8 @@ function main() {
     reviewKind = "full";
   }
   const originalBase = priorMatches && reviewKind !== "full" ? prior.base : mergeBase;
-  const coveredFiles = parseNameStatus(git(["diff", "--name-status", `${originalBase}..HEAD`], cwd));
-  const manifest = { version: 1, assignment_id: assignment.assignment_id, root, head: headCommit, base: originalBase, input_hash: inputHash, policy_hash: policyHash, review_kind: reviewKind, files: coveredFiles.map((file) => file.path), previous_fixes: Array.isArray(priorResult?.required_fixes) ? priorResult.required_fixes.map((fix) => /^\s*([A-Za-z]+\d+)\b/.exec(fix)?.[1]).filter(Boolean) : [] };
+  const coveredFiles = parseNameStatus(git(["diff", "--name-status", "-z", `${originalBase}..HEAD`], cwd));
+  const manifest = { version: 1, assignment_id: assignment.assignment_id, root, head: headCommit, base: originalBase, input_hash: inputHash, policy_hash: policyHash, review_kind: reviewKind, files: coveredFiles.map((file) => file.path), renames: Object.fromEntries(coveredFiles.filter((file) => file.from).map((file) => [file.path, file.from])), previous_fixes: Array.isArray(priorResult?.required_fixes) ? priorResult.required_fixes.map((fix) => /^\s*([A-Za-z]+\d+)\b/.exec(fix)?.[1]).filter(Boolean) : [] };
   const lines = changedLines(git(["diff", "--numstat", range], cwd));
   // Tests ride as a digest, not as diff: the review judges the code the tests
   // exercise. A change that is only tests has no code to judge instead, so
@@ -626,7 +629,7 @@ function main() {
   const diffFiles = code.length ? code : files;
   const digestFiles = code.length ? tests : [];
   const diffPaths = diffFiles.map((file) => file.path);
-  const narrow = diffPaths.length ? git(["diff", "-U0", range, "--", ...diffPaths], cwd) ?? "" : "";
+  const narrow = diffPaths.length ? git(["-c", "core.quotepath=false", "diff", "-U0", range, "--", ...diffPaths], cwd) ?? "" : "";
   // Risk signals steer the security review of the change; a fixture naming a
   // password or a table is not that change.
   const hits = riskHits(narrow, diffFiles);
