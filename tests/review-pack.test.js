@@ -592,6 +592,32 @@ test('QA-only review reuses verified code coverage and refuses changed inputs or
   assert.match(await readFile(delta.json.pack, 'utf8'), /central validator/);
 });
 
+test('review manifests preserve Unicode paths and validate deleted lines on the base side', async () => {
+  const dir = await repo();
+  const file = 'docs/Порядок КСР.md';
+  sh(dir, 'git', ['checkout', 'main']);
+  await writeFile(join(dir, file), '# Порядок\nСтрока два\nСтрока три\nСтрока четыре\n');
+  commit(dir, 'add reference procedure');
+  sh(dir, 'git', ['checkout', '-B', 'task', 'main']);
+  await writeFile(join(dir, file), '# Порядок\n');
+  commit(dir, 'shorten reference procedure');
+
+  const { json } = run(dir, assignment({ assignment_id: 'review-unicode-deleted-line' }), ['--skip=rules']);
+  const manifest = JSON.parse(await readFile(json.review_manifest, 'utf8'));
+  assert.deepEqual(manifest.files, [file]);
+  const result = {
+    contract_version: 1,
+    assignment_id: 'review-unicode-deleted-line',
+    role: 'code-reviewer',
+    status: 'done',
+    summary: 'Кириллический путь и удалённая строка проверены.',
+    deliverable: { kind: 'review_report', content: { review_manifest: json.review_manifest, review_complete: true, coverage: [{ item: file, status: 'reviewed', evidence: `${file}:4 прочитана в base`}]} },
+    findings: [{ id: 'B1', severity: 'P3', confidence: 'confirmed', category: 'correctness', path: file, line: 4, deleted: true, problem: 'Удалённая строка', impact: 'Проверка координаты', fix: 'Проверить строку по base', evidence: `${file}:4`}],
+    required_fixes: [],
+  };
+  assert.deepEqual(reviewProblems(result), []);
+});
+
 test('the QA result is a QA result file for the reviewed HEAD, in --check and in the pack alike', async () => {
   const dir = await repo();
   await writeFile(join(dir, 'src', 'totals.js'), 'export const total = () => 0;\n');

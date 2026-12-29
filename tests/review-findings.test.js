@@ -64,6 +64,34 @@ test('changed lines per file come from the zero-context diff, both sides', () =>
   assert.deepEqual([...map.get('gone.js').deleted], [1, 2]);
 });
 
+test('a finding can be registered on a changed line in a Unicode path', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'review-findings-unicode-'));
+  sh(dir, 'git', ['init', '-q', '-b', 'main']);
+  sh(dir, 'git', ['config', 'user.email', 'fixture@example.invalid']);
+  sh(dir, 'git', ['config', 'user.name', 'Fixture']);
+  const file = 'docs/Порядок-материализации-delta.md';
+  await mkdir(join(dir, 'docs'), { recursive: true });
+  await writeFile(join(dir, file), '# Порядок\nDelta готовится до транзакции.\n');
+  commit(dir, 'base procedure');
+  sh(dir, 'git', ['checkout', '-qb', 'task']);
+  await writeFile(join(dir, file), '# Порядок\nDelta готовится после транзакции.\n');
+  commit(dir, 'move delta preparation');
+  const head = sh(dir, 'git', ['rev-parse', 'HEAD']).trim();
+  const packet = {
+    contract_version: 1, assignment_id: 'review-unicode-path', role: 'code-reviewer', objective: 'review', scope: { included: ['docs'] },
+    repository: { base_ref: 'main' },
+    source_materials: [{ kind: 'text', name: 'issue', content: ISSUE, provenance: 'issue' }, qa(PASSED, head)],
+  };
+  const pack = spawnSync(process.execPath, [join(scripts, 'review-pack.mjs'), '--assignment', '-', '--skip=rules,docs,runtime,tooling'], { cwd: dir, input: JSON.stringify(packet), encoding: 'utf8', env });
+  const json = JSON.parse(pack.stdout.trim().split('\n').pop());
+  assert.equal(json.ok, true, pack.stdout);
+  const manifest = JSON.parse(await readFile(json.review_manifest, 'utf8'));
+  assert.deepEqual(manifest.files, [file]);
+  const result = spawnSync(process.execPath, [join(scripts, 'review-findings.mjs'), '--manifest', json.review_manifest, 'finding', '--phase', 'behavior', '--severity', 'P2', '--category', 'correctness', '--file', file, '--line', '2', '--problem', 'Delta строится в неподходящей фазе.', '--impact', 'Барьер удерживается во время чтения источника.', '--fix', 'Готовить delta до транзакции.', '--related', `${file}:2`, '--confidence', 'confirmed'], { cwd: dir, encoding: 'utf8', env });
+  assert.equal(result.status, 0, result.stdout);
+  assert.equal(JSON.parse(result.stdout.trim()).id, 'B1');
+});
+
 test('a finding is anchored to changed lines, rests on evidence and names one consequence', async () => {
   const { call } = await review('review-anchor');
   const outside = call('finding', ...FINDING.map((arg) => (arg === 'src/totals.js' ? 'src/other.js' : arg)));

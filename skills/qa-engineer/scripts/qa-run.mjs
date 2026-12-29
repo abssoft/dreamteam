@@ -310,7 +310,7 @@ export function declaredChecks(root, changed = []) {
 }
 
 function changedPaths(mergeBase, cwd) {
-  const files = parseNameStatus(git(["diff", "--name-status", mergeBase], cwd));
+  const files = parseNameStatus(git(["diff", "--name-status", "-z", mergeBase], cwd));
   const known = new Set(files.map((file) => file.path));
   for (const path of (git(["ls-files", "--others", "--exclude-standard"], cwd) ?? "").split("\n").filter(Boolean)) {
     if (!known.has(path)) files.push({ status: "?", path });
