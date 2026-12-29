@@ -376,7 +376,7 @@ export function buildResult(values, { journal, manifest, manifestPath }) {
   const verification = (manifest.qa_checks ?? []).map((item) => ({
     command: item.command,
     status: ["passed", "failed", "broken", "skipped"].includes(item.status) ? item.status : "broken",
-    evidence: `по результату QA${item.width ? `: ${item.width}` : ""}`,
+    evidence: `по результату QA${item.width ? `: ${item.width}` : ""}${item.reason ? ` — ${item.reason}` : ""}`,
     ...(item.width ? { width: item.width } : {}),
   }));
   // A gate that selected no check still answers for itself: skipped when QA

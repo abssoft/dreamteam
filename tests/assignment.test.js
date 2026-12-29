@@ -286,6 +286,8 @@ test("a review packet reports the gate it rides on: verdict, obstacles and a dea
             assert.equal((await qaOf({ verdict: "unconfirmed", executor: { status, detail: "executor did not start" }, checks: [check("c1", "broken")] })).executor_broken, true, status);
         }
         assert.equal((await qaOf({ verdict: "unconfirmed", checks: [] })).executor_broken, false, "nothing to run is not a dead executor");
+        assert.equal((await qaOf({ verdict: "unconfirmed", checks: [check("c1", "skipped")] })).executor_broken, false);
+        assert.equal((await qaOf({ verdict: "unconfirmed", checks: [check("c1", "skipped"), check("c2", "broken")] })).executor_broken, true);
         const lone = (fields) => qaOf({ verdict: "unconfirmed", executor: { status: "host" }, checks: [{ ...check("c1", "broken"), ...fields }] });
         assert.equal((await lone({ exit: 127, reason: "tooling: the command did not run, see the log" })).executor_broken, true, "a lone check the host could not start is a dead executor");
         assert.equal((await lone({ exit: 1, attribution: "baseline", reason: "baseline: fails on master too" })).executor_broken, false, "a baseline failure ran in the environment");
@@ -313,7 +315,7 @@ test("bad arguments and a missing validator fail closed", async () => {
     }
 });
 
-test("simple mode reaches both roles as the first accepted decision", async () => {
+test("both roles receive batch authority only in a batch and simple mode stays first", async () => {
     const f = await fixture();
     try {
         const qaFile = join(f.root, "qa-result.json");
@@ -326,6 +328,11 @@ test("simple mode reaches both roles as the first accepted decision", async () =
             const [simple, ...rest] = await decisions({ ...mode, simple: true });
             assert.ok(simple.startsWith("режим «проще»"));
             assert.deepEqual(rest, ["без миграций"]);
+            const [batch, human] = await decisions({ ...mode, batch: true });
+            assert.match(batch, /локального браузера/);
+            assert.match(batch, /SKIP/);
+            assert.equal(human, "без миграций");
+            assert.deepEqual(await decisions({ ...mode, batch: true, simple: true }), [simple, batch, human]);
         }
     } finally {
         await rm(f.root, { recursive: true, force: true });

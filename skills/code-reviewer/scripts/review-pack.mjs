@@ -611,7 +611,7 @@ function main() {
   manifest.journal = join(dirname(target), `review-journal-${slug}.json`);
   manifest.result = join(packDir, `result-${slug}.json`);
   manifest.repeat = Boolean(previousReview);
-  manifest.qa_checks = qa.checks.map((item) => ({ id: item.id, command: item.command ?? item.tool ?? item.id, status: item.status, width: item.width }));
+  manifest.qa_checks = qa.checks.map((item) => ({ id: item.id, command: item.command ?? item.tool ?? item.id, status: item.status, width: item.width, ...(item.status === "skipped" && isText(item.reason) ? { reason: item.reason } : {}) }));
   manifest.qa_verdict = qa.verdict;
   manifest.qa_obstacles = Array.isArray(qa.obstacles) ? qa.obstacles.filter(isText) : [];
   manifest.previous_ids = Array.isArray(priorResult?.findings) ? priorResult.findings.map((item) => item?.id).filter(isText) : [];
